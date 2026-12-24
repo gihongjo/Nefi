@@ -39,7 +39,7 @@ func ProcessInfoForPID(pid uint32) (exePath, comm string, ok bool) {
 	pidStr := strconv.FormatUint(uint64(pid), 10)
 	exePath, err := os.Readlink("/proc/" + pidStr + "/exe")
 	if err != nil {
-		return "", readProcComm(pidStr), false
+		return "", "", false
 	}
 	return exePath, readProcComm(pidStr), true
 }

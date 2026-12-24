@@ -14,6 +14,7 @@ import (
 
 	ciliumebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/ringbuf"
 	"github.com/gihongjo/nefi/internal/model"
 	"golang.org/x/sys/unix"
 )
@@ -168,6 +169,95 @@ func liveCapture(t *testing.T, partial bool) {
 				t.Fatalf("%s: want HTTP direction %d for self, got pid=%d protocol=%v direction=%d",
 					method, direction, event.PID, event.Protocol, event.Direction)
 			}
+		}
+	}
+	if !partial && os.Getenv("NEFI_TEST_BURST") == "1" {
+		t.Run("burst", func(t *testing.T) { liveBurst(t, l, client, server, request) })
+	}
+}
+
+// Isolate kernel submission and packed decoding from enrichment and gRPC.
+// Pause once to verify the loss counter, then resume with an active reader.
+func liveBurst(t *testing.T, l *Loader, client, server net.Conn, request []byte) {
+	type result struct {
+		read uint64
+		err  error
+	}
+	in := make([]byte, len(request))
+	var pausedCapacity uint64
+	for _, tc := range []struct {
+		name   string
+		pairs  int
+		paused bool
+	}{
+		{"paused", 1024, true},
+		{"active", 10000, false},
+	} {
+		before, err := l.BPFStats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		l.reader.SetDeadline(deadline)
+		if err := client.SetWriteDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan result, 1)
+		drain := func() {
+			var record EventRecord
+			var read uint64
+			for {
+				if err := l.ReadInto(&record); err != nil {
+					done <- result{read, err}
+					return
+				}
+				read++
+			}
+		}
+		start := time.Now()
+		if !tc.paused {
+			go drain()
+		}
+		for range tc.pairs {
+			if _, err := client.Write(request); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(server, in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := l.reader.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if tc.paused {
+			drain()
+		}
+		got := <-done
+		elapsed := time.Since(start)
+		if !errors.Is(got.err, ringbuf.ErrFlushed) {
+			t.Fatal(got.err)
+		}
+		after, err := l.BPFStats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		submitted := after.MainEventsSubmitted - before.MainEventsSubmitted
+		failed := after.MainRingbufReserveFailed - before.MainRingbufReserveFailed
+		t.Logf("burst=%s ring_bytes=%d attempts=%d read=%d reserve_failed=%d elapsed=%s",
+			tc.name, l.reader.BufferSize(), tc.pairs*2, got.read, failed, elapsed)
+		if got.read != submitted || submitted+failed != uint64(tc.pairs*2) {
+			t.Fatalf("unaccounted events: submitted=%d", submitted)
+		}
+		if tc.paused {
+			if submitted == 0 || failed == 0 {
+				t.Fatal("expected a full ring with both submitted and failed events")
+			}
+			pausedCapacity = submitted
+		} else if submitted <= pausedCapacity {
+			t.Fatal("active reader did not drain more than one ring")
 		}
 	}
 }

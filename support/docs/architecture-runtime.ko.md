@@ -222,6 +222,11 @@ server 주소가 없으면 stdout/debug 경로다. 이때 server 전송용 seman
   Kubernetes에서는 `python3 support/scripts/ci/test-live-capture.py --context CONTEXT --namespace nefi NODE1 NODE2`를 사용한다.
   지정 노드별로 로컬 소스를 컴파일하고 기존 Agent 이미지로 임시 privileged Pod를 실행·삭제한다.
   이 검사는 일반 CI와 분리되어 있으며 정상 모드에서 선택 그룹까지 모두 작동해야 통과한다.
+  `--burst`를 추가하면 테스트 전용 링의 읽기를 멈추고 2,048건을 발생시켜 포화 시점과
+  예약 실패를 확인한 뒤, 읽기를 재개하고 20,000건을 더 발생시킨다. 각 구간에서
+  `read = submitted`, `read + reserve_failed = attempts`를 확인하고, 재개 후에는
+  링 한 개 분량보다 많이 읽어야 한다. `reserve_failed`로 실제 손실을 별도 확인한다.
+  이 측정은 loopback I/O부터 디코딩까지만 포함하며, 프로토콜 분석·서버 전송은 제외한다.
 
 ### 관측 대상 선택
 
@@ -229,6 +234,9 @@ server 주소가 없으면 stdout/debug 경로다. 이때 server 전송용 seman
 기본 `trace_scope=all-app-namespaces`이며 Pod를 찾지 못한 프로세스는 기본 제외한다.
 
 허용 결과는 `allowed_pids`, `allowed_cgroups` BPF map에 기본 10초마다 반영한다.
+초기 등록은 각 loader가 준비되는 즉시 한다. 이후 같은 주기의 갱신은 `/proc`을 한 번 순회하며
+PID별 실행 경로·이름과 필요한 cgroup 조회만 공유한다. 허용 판단과 중복 제거는 loader별로
+독립적이며, gRPC uprobe는 PID만 사용한다. 다음 주기에 이전 프로세스 정보를 재사용하지 않는다.
 `sched_process_fork`는 허용 parent의 짧은 child를 보강하고 exit에서 정리한다.
 이는 불필요한 payload 생성을 줄이지만 probe 실행 비용까지 없애는 것은 아니다.
 
@@ -488,6 +496,8 @@ bucket이 최대 300개여도 endpoint/edge cardinality와 구독자 수에 따�
 PID/cgroup 허용 목록은 최대 항목 수를 유지하되 항목별 메모리를 필요할 때 할당한다.
 `/proc` 소켓 주소 보정은 PID별 TCP 스냅샷 하나를 2초간 재사용한다.
 캐시가 있을 때만 2초마다 만료 항목을 정리하므로 종료된 PID도 다시 조회할 필요 없이 제거된다.
+TCP 테이블은 연결 상태가 `ESTABLISHED`인 행만 inode까지 파싱하고 IP를 바이너리로 검증한다.
+1,024행(연결 512개) 기준 비교: `go test -run '^$' -bench BenchmarkProcTCPTable -benchmem ./source/internal/agent/ebpf`.
 I/O마다 갱신되는 인자 map은 선할당을 유지한다. 소비자는 4160바이트 packed 레코드와
 디코딩된 이벤트를 재사용한다. 다음 읽기 이후에도 보관하는 데이터는 복사해야 한다.
 디코더 비교: `go test -bench BenchmarkEventDecode -benchmem ./source/internal/agent/ebpf`.
@@ -502,6 +512,7 @@ Go memory limit은 **soft target**이다. BPF map·kernel charge는 Go 한도 �
 
 진단은 telemetry, attach tracker, 5분 주기 runtime memory 로그와 [운영 도구](../scripts)에 나뉜다.
 overhead는 동일 부하의 baseline/canary로 비교해야 한다. 폴더 구조나 resource request만으로 측정이 끝난 것은 아니다.
+[2026-12-24 Agent 측정 기록](agent-performance-2026-12-24.ko.md)에 실환경 표본과 스캔·링 단독 실험 조건을 정리했다.
 
 ### 전송·접근과 프라이버시
 

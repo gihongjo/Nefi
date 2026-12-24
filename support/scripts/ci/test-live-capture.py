@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_worker(kubectl, node, template, binary, count):
+def test_worker(kubectl, node, template, binary, count, burst):
     agent = next(c for c in template["containers"] if c["name"] == "nefi-agent")
     # Do not copy agent arguments, credentials, environment or host networking.
     pod = {
@@ -35,6 +35,8 @@ def test_worker(kubectl, node, template, binary, count):
             }],
         },
     }
+    if burst:
+        pod["spec"]["containers"][0]["env"].append({"name": "NEFI_TEST_BURST", "value": "1"})
     name = subprocess.check_output(
         kubectl + ["create", "-f", "-", "-o", "name"], input=json.dumps(pod).encode()
     ).decode().strip()
@@ -47,7 +49,10 @@ def test_worker(kubectl, node, template, binary, count):
         print(result, flush=True)
         subprocess.run(kubectl + ["wait", "--for=jsonpath={.status.phase}=Succeeded",
                        name, "--timeout=10s"], check=True)
-        for case in ("full", "partial"):
+        cases = ["full", "partial"]
+        if burst:
+            cases.append("full/burst")
+        for case in cases:
             if result.count(f"--- PASS: TestLiveCapture/{case} (") != count:
                 raise RuntimeError(f"{node}: incomplete live capture check: {case}")
     finally:
@@ -59,6 +64,7 @@ def main():
     parser.add_argument("--context", required=True)
     parser.add_argument("--namespace", default="nefi")
     parser.add_argument("--count", type=int, choices=range(1, 6), default=1)
+    parser.add_argument("--burst", action="store_true", help="exercise isolated ring saturation and recovery")
     parser.add_argument("nodes", nargs="+")
     args = parser.parse_args()
     kubectl = ["kubectl", "--context", args.context, "-n", args.namespace]
@@ -79,7 +85,7 @@ def main():
                 subprocess.run(["go", "test", "-c", "-o", str(binary), "./source/internal/agent/ebpf"],
                                cwd=ROOT, env=dict(os.environ, GOARCH=arch, GOOS="linux", CGO_ENABLED="0"),
                                check=True)
-            test_worker(kubectl, node, template, gzip.compress(binary.read_bytes(), 1), args.count)
+            test_worker(kubectl, node, template, gzip.compress(binary.read_bytes(), 1), args.count, args.burst)
 
 
 if __name__ == "__main__":

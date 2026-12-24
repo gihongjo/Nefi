@@ -79,13 +79,25 @@ func AddressFields(remoteAddr string, remoteIP uint32) (family uint8, raw [16]by
 	if err != nil {
 		return 0, raw, 0, ""
 	}
+	family, raw, legacyIPv4, _ = PackRemoteAddress(addr)
+	return family, raw, legacyIPv4, canonical
+}
+
+// PackRemoteAddress validates binary addresses without formatting and
+// reparsing a string for every socket in a network namespace.
+func PackRemoteAddress(addr netip.Addr) (family uint8, raw [16]byte, legacyIPv4 uint32, ok bool) {
+	if addr.Zone() != "" {
+		return 0, raw, 0, false
+	}
+	addr = addr.Unmap()
+	if !usableRemoteAddress(addr) {
+		return 0, raw, 0, false
+	}
 	if addr.Is4() {
 		v4 := addr.As4()
 		copy(raw[:4], v4[:])
 		legacyIPv4 = uint32(v4[0])<<24 | uint32(v4[1])<<16 | uint32(v4[2])<<8 | uint32(v4[3])
-		return AddressFamilyIPv4, raw, legacyIPv4, canonical
+		return AddressFamilyIPv4, raw, legacyIPv4, true
 	}
-	v6 := addr.As16()
-	copy(raw[:], v6[:])
-	return AddressFamilyIPv6, raw, 0, canonical
+	return AddressFamilyIPv6, addr.As16(), 0, true
 }

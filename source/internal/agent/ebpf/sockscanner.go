@@ -4,9 +4,10 @@ package ebpf
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"fmt"
-	"math/bits"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,7 +103,7 @@ func (c *inodeCache) remoteEndpoint(pid, fd uint32) (RemoteEndpoint, bool) {
 		return RemoteEndpoint{}, false
 	}
 
-	if ci, ok := c.lookup(pid)[inode]; ok && ci.RemoteAddressString() != "" {
+	if ci, ok := c.lookup(pid)[inode]; ok {
 		return RemoteEndpoint{
 			RemoteIP:     ci.RemoteIP,
 			RemotePort:   ci.RemotePort,
@@ -194,7 +195,7 @@ func (l *Loader) SeedExistingSockets(filter PIDFilter) int {
 			continue
 		}
 
-		// inode→connInfoT 맵: 소켓을 처음 발견할 때 lazy하게 구축
+		// 소켓을 처음 발견할 때만 TCP 테이블을 읽는다.
 		var inodeMap map[uint64]tcpConnInfo
 		inodeMapBuilt := false
 
@@ -211,7 +212,7 @@ func (l *Loader) SeedExistingSockets(filter PIDFilter) int {
 			}
 
 			// fd → symlink 대상이 "socket:[inode]" 형식인지 확인
-			fdPath := fmt.Sprintf("/proc/%d/fd/%d", pid, fd)
+			fdPath := fdDir + "/" + entry.Name()
 			target, err := os.Readlink(fdPath)
 			if err != nil {
 				continue
@@ -242,7 +243,7 @@ func (l *Loader) SeedExistingSockets(filter PIDFilter) int {
 			}
 
 			// conn_info 맵에 remote endpoint 복원
-			if ci, ok := inodeMap[inode]; ok && ci.RemoteAddressString() != "" {
+			if ci, ok := inodeMap[inode]; ok {
 				_ = l.objs.ConnInfo.Put(key, connInfoT{
 					RemoteIP:     ci.RemoteIP,
 					RemotePort:   ci.RemotePort,
@@ -275,7 +276,8 @@ func HostPIDs() []uint32 {
 
 // ScanEstablishedSocketsForPID returns established TCP sockets for one host PID.
 func ScanEstablishedSocketsForPID(pid uint32) []ConnSnapshot {
-	entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	fdDir := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/fd"
+	entries, err := os.ReadDir(fdDir)
 	if err != nil {
 		return nil
 	}
@@ -294,7 +296,7 @@ func ScanEstablishedSocketsForPID(pid uint32) []ConnSnapshot {
 			continue
 		}
 
-		target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
+		target, err := os.Readlink(fdDir + "/" + entry.Name())
 		if err != nil || !strings.HasPrefix(target, "socket:[") {
 			continue
 		}
@@ -309,7 +311,7 @@ func ScanEstablishedSocketsForPID(pid uint32) []ConnSnapshot {
 			inodeMapBuilt = true
 		}
 		ci, ok := inodeMap[inode]
-		if !ok || ci.RemoteAddressString() == "" || ci.RemotePort == 0 {
+		if !ok {
 			continue
 		}
 		out = append(out, ConnSnapshot{
@@ -341,7 +343,7 @@ func (c tcpConnInfo) RemoteAddressString() string {
 //
 // /proc/net/tcp IP 바이트 오더 주의:
 //
-//	IP  — __be32를 LE u32로 출력 → host byte order로 변환하려면 byteswap 필요
+//	IP  — /proc의 각 32비트 word는 little-endian 순서로 출력된다.
 //	Port — 커널이 ntohs() 후 출력 → 이미 host byte order, swap 불필요
 func buildTCPConnMap(pid uint32) map[uint64]tcpConnInfo {
 	m := make(map[uint64]tcpConnInfo)
@@ -360,19 +362,7 @@ func readTCPConnFile(m map[uint64]tcpConnInfo, path string, isTCP6 bool) {
 	scanner := bufio.NewScanner(f)
 	scanner.Scan() // 헤더 줄 skip
 	for scanner.Scan() {
-		line := scanner.Text()
-		// 형식: sl local_addr rem_addr state tx_queue rx_queue tr tm uid timeout inode ...
-		fields := strings.Fields(line)
-		if len(fields) < 10 {
-			continue
-		}
-
-		// state=01 (ESTABLISHED) 만 등록 — 다른 상태는 remote_ip가 의미 없음
-		if fields[3] != "01" {
-			continue
-		}
-
-		inodeVal, ci, ok := parseTCPConnFields(fields, isTCP6)
+		inodeVal, ci, ok := parseTCPConnRow(scanner.Bytes(), isTCP6)
 		if !ok {
 			continue
 		}
@@ -380,41 +370,51 @@ func readTCPConnFile(m map[uint64]tcpConnInfo, path string, isTCP6 bool) {
 	}
 }
 
-func parseTCPConnFields(fields []string, isTCP6 bool) (uint64, tcpConnInfo, bool) {
-	if len(fields) < 10 || fields[3] != "01" {
+func parseTCPConnRow(row []byte, isTCP6 bool) (uint64, tcpConnInfo, bool) {
+	// Stop at state for non-established sockets, and at inode otherwise.
+	// No reference to the scanner's buffer escapes this call.
+	var fields [10][]byte
+	i := 0
+	for field := range bytes.FieldsSeq(row) {
+		if i == 3 && string(field) != "01" {
+			return 0, tcpConnInfo{}, false
+		}
+		fields[i] = field
+		i++
+		if i == len(fields) {
+			break
+		}
+	}
+	if i != len(fields) {
 		return 0, tcpConnInfo{}, false
 	}
 
-	localParts := strings.SplitN(fields[1], ":", 2)
-	if len(localParts) != 2 {
+	_, localPort, ok := bytes.Cut(fields[1], []byte(":"))
+	if !ok {
 		return 0, tcpConnInfo{}, false
 	}
-	localPortVal, err := strconv.ParseUint(localParts[1], 16, 16)
+	localPortVal, err := strconv.ParseUint(string(localPort), 16, 16)
 	if err != nil {
 		return 0, tcpConnInfo{}, false
 	}
 
 	// rem_address = "XXXXXXXX:PPPP" or a 32-byte-hex tcp6 address.
-	remParts := strings.SplitN(fields[2], ":", 2)
-	if len(remParts) != 2 {
-		return 0, tcpConnInfo{}, false
-	}
-
-	family, remoteAddr, ipHost, ok := parseProcNetAddress(remParts[0], isTCP6)
+	addr, port, ok := bytes.Cut(fields[2], []byte(":"))
 	if !ok {
 		return 0, tcpConnInfo{}, false
 	}
-	portVal, err := strconv.ParseUint(remParts[1], 16, 16)
-	if err != nil {
+
+	family, remoteAddr, ipHost, ok := parseProcNetAddress(addr, isTCP6)
+	if !ok {
+		return 0, tcpConnInfo{}, false
+	}
+	portVal, err := strconv.ParseUint(string(port), 16, 16)
+	if err != nil || portVal == 0 {
 		return 0, tcpConnInfo{}, false
 	}
 
-	inodeVal, err := strconv.ParseUint(fields[9], 10, 64)
+	inodeVal, err := strconv.ParseUint(string(fields[9]), 10, 64)
 	if err != nil {
-		return 0, tcpConnInfo{}, false
-	}
-
-	if model.AddressFromBytes(family, remoteAddr, ipHost) == "" || portVal == 0 {
 		return 0, tcpConnInfo{}, false
 	}
 
@@ -427,34 +427,22 @@ func parseTCPConnFields(fields []string, isTCP6 bool) (uint64, tcpConnInfo, bool
 	}, true
 }
 
-func parseProcNetAddress(hexAddr string, isTCP6 bool) (family uint8, raw [16]byte, legacyIPv4 uint32, ok bool) {
-	if !isTCP6 {
-		ipVal, err := strconv.ParseUint(hexAddr, 16, 32)
-		if err != nil {
-			return 0, raw, 0, false
-		}
-		legacyIPv4 = bits.ReverseBytes32(uint32(ipVal))
-		family, raw, legacyIPv4, canonical := model.AddressFields("", legacyIPv4)
-		return family, raw, legacyIPv4, canonical != ""
+func parseProcNetAddress(hexAddr []byte, isTCP6 bool) (family uint8, raw [16]byte, legacyIPv4 uint32, ok bool) {
+	size := 4
+	if isTCP6 {
+		size = 16
 	}
-
-	decoded, err := hex.DecodeString(hexAddr)
-	if err != nil || len(decoded) != 16 {
+	if len(hexAddr) != 2*size {
 		return 0, raw, 0, false
 	}
-	// /proc/net/tcp6 prints four host-endian 32-bit words. Restore network
-	// byte order within each word before constructing the IPv6 address.
-	for word := 0; word < 4; word++ {
-		base := word * 4
-		raw[base] = decoded[base+3]
-		raw[base+1] = decoded[base+2]
-		raw[base+2] = decoded[base+1]
-		raw[base+3] = decoded[base]
+	var decoded [16]byte
+	if _, err := hex.Decode(decoded[:size], hexAddr); err != nil {
+		return 0, raw, 0, false
 	}
-	canonical := model.AddressFromBytes(model.AddressFamilyIPv6, raw, 0)
-	if canonical == "" {
-		return 0, [16]byte{}, 0, false
+	for i := 0; i < size; i += 4 {
+		decoded[i], decoded[i+3] = decoded[i+3], decoded[i]
+		decoded[i+1], decoded[i+2] = decoded[i+2], decoded[i+1]
 	}
-	family, raw, legacyIPv4, canonical = model.AddressFields(canonical, 0)
-	return family, raw, legacyIPv4, canonical != ""
+	addr, _ := netip.AddrFromSlice(decoded[:size])
+	return model.PackRemoteAddress(addr)
 }

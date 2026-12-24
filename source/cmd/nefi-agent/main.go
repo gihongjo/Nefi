@@ -421,13 +421,11 @@ func main() {
 		readEvents(cfg, loader, sender, resolver, targetPolicy, metrics)
 	}()
 
-	if snapshot, err := syncAllowedTargets(loader, pidFilter, selfPID); err != nil {
-		log.Fatalf("initial allowed target sync failed: %v", err)
-	} else {
-		fmt.Printf("[+] BPF allowed targets initialised: %d process(es), %d cgroup(s)\n",
-			len(snapshot.pids), len(snapshot.cgroups))
-	}
-	go runAllowedTargetRefresh(loader, pidFilter, selfPID, cfg.allowedPIDRefreshInterval)
+	mainTargets := targetBinding{name: "BPF", pids: loader, cgroups: loader, filter: pidFilter}
+	mainTargets.initialize(selfPID)
+	// Start refreshing immediately, even if seeding or uprobe setup is slow.
+	addTargets := make(chan targetBinding, 2)
+	go runAllowedTargetRefresh(mainTargets, addTargets, selfPID, cfg.allowedPIDRefreshInterval)
 
 	if cfg.enableSocketSeed {
 		n := loader.SeedExistingSockets(pidFilter)
@@ -445,13 +443,9 @@ func main() {
 			log.Printf("[WARN] SSL/TLS tracing disabled: %v", err)
 		} else {
 			defer sslLoader.Close()
-			if snapshot, err := syncAllowedTargets(sslLoader, tlsPIDFilter, selfPID); err != nil {
-				log.Fatalf("initial TLS uprobe allowed target sync failed: %v", err)
-			} else {
-				fmt.Printf("[+] TLS uprobe allowed target maps initialised: %d process(es), %d cgroup(s)\n",
-					len(snapshot.pids), len(snapshot.cgroups))
-			}
-			go runAllowedTargetRefresh(sslLoader, tlsPIDFilter, selfPID, cfg.allowedPIDRefreshInterval)
+			tlsTargets := targetBinding{name: "TLS", pids: sslLoader, cgroups: sslLoader, filter: tlsPIDFilter}
+			tlsTargets.initialize(selfPID)
+			addTargets <- tlsTargets
 			scanner := agentebpf.NewProcScanner(
 				sslLoader,
 				5*time.Second,
@@ -480,12 +474,9 @@ func main() {
 			log.Printf("[WARN] Go gRPC header tracing disabled: %v", err)
 		} else {
 			defer grpcLoader.Close()
-			if n, err := syncAllowedPIDs(grpcLoader, grpcPIDFilter, selfPID); err != nil {
-				log.Fatalf("initial gRPC uprobe allowed PID sync failed: %v", err)
-			} else {
-				fmt.Printf("[+] gRPC uprobe allowed PID map initialised: %d process(es)\n", n)
-			}
-			go runAllowedPIDRefresh(grpcLoader, grpcPIDFilter, selfPID, cfg.allowedPIDRefreshInterval)
+			grpcTargets := targetBinding{name: "gRPC", pids: grpcLoader, filter: grpcPIDFilter}
+			grpcTargets.initialize(selfPID)
+			addTargets <- grpcTargets
 			grpcScanner := agentebpf.NewGRPCScannerWithTargetResolver(
 				grpcLoader,
 				cfg.grpcUprobeScanInterval,
@@ -737,16 +728,6 @@ type allowedCgroupReplacer interface {
 	ReplaceAllowedCgroups(cgroups []uint64) error
 }
 
-type allowedTargetReplacer interface {
-	allowedPIDReplacer
-	allowedCgroupReplacer
-}
-
-type allowedTargetSnapshot struct {
-	pids    []uint32
-	cgroups []uint64
-}
-
 func newPIDFilter(resolver *agentk8s.Resolver, targetPolicy *agentpolicy.Policy) agentebpf.PIDFilter {
 	return func(pid uint32, exePath, comm string) bool {
 		pod := resolver.Resolve(pid)
@@ -755,51 +736,6 @@ func newPIDFilter(resolver *agentk8s.Resolver, targetPolicy *agentpolicy.Policy)
 			policyPod = &agentpolicy.PodInfo{Namespace: pod.Namespace, PodName: pod.PodName}
 		}
 		return targetPolicy.Allow(policyPod, agentpolicy.ProcessInfo{Comm: comm, ExePath: exePath})
-	}
-}
-
-func syncAllowedPIDs(loader allowedPIDReplacer, filter agentebpf.PIDFilter, selfPID uint32) (int, error) {
-	pids := allowedPIDs(filter, selfPID)
-	if err := loader.ReplaceAllowedPIDs(pids); err != nil {
-		return 0, err
-	}
-	return len(pids), nil
-}
-
-func syncAllowedTargets(loader allowedTargetReplacer, filter agentebpf.PIDFilter, selfPID uint32) (allowedTargetSnapshot, error) {
-	snapshot := allowedTargets(filter, selfPID)
-	if err := loader.ReplaceAllowedPIDs(snapshot.pids); err != nil {
-		return allowedTargetSnapshot{}, err
-	}
-	if err := loader.ReplaceAllowedCgroups(snapshot.cgroups); err != nil {
-		return allowedTargetSnapshot{}, err
-	}
-	return snapshot, nil
-}
-
-func runAllowedPIDRefresh(loader allowedPIDReplacer, filter agentebpf.PIDFilter, selfPID uint32, interval time.Duration) {
-	if interval <= 0 {
-		interval = 10 * time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for range ticker.C {
-		if _, err := syncAllowedPIDs(loader, filter, selfPID); err != nil {
-			log.Fatalf("allowed PID sync failed: %v", err)
-		}
-	}
-}
-
-func runAllowedTargetRefresh(loader allowedTargetReplacer, filter agentebpf.PIDFilter, selfPID uint32, interval time.Duration) {
-	if interval <= 0 {
-		interval = 10 * time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for range ticker.C {
-		if _, err := syncAllowedTargets(loader, filter, selfPID); err != nil {
-			log.Fatalf("allowed target sync failed: %v", err)
-		}
 	}
 }
 
@@ -903,54 +839,6 @@ func grpcUprobeTargetTelemetry(targets []agentebpf.GRPCAttachTargetStatus) []*ne
 			Attempts:      target.Attempts,
 			NextRetryUnix: target.NextRetryUnix,
 		})
-	}
-	return out
-}
-
-func allowedPIDs(filter agentebpf.PIDFilter, selfPID uint32) []uint32 {
-	pids := agentebpf.HostPIDs()
-	out := make([]uint32, 0, len(pids))
-	for _, pid := range pids {
-		if pid == selfPID {
-			continue
-		}
-		exePath, comm, ok := agentebpf.ProcessInfoForPID(pid)
-		if !ok {
-			continue
-		}
-		if filter != nil && !filter(pid, exePath, comm) {
-			continue
-		}
-		out = append(out, pid)
-	}
-	return out
-}
-
-func allowedTargets(filter agentebpf.PIDFilter, selfPID uint32) allowedTargetSnapshot {
-	pids := agentebpf.HostPIDs()
-	out := allowedTargetSnapshot{
-		pids:    make([]uint32, 0, len(pids)),
-		cgroups: make([]uint64, 0, len(pids)),
-	}
-	seenCgroups := make(map[uint64]struct{})
-	for _, pid := range pids {
-		if pid == selfPID {
-			continue
-		}
-		exePath, comm, ok := agentebpf.ProcessInfoForPID(pid)
-		if !ok {
-			continue
-		}
-		if filter != nil && !filter(pid, exePath, comm) {
-			continue
-		}
-		out.pids = append(out.pids, pid)
-		if cgroupID, ok := agentebpf.CgroupIDForPID(pid); ok {
-			if _, exists := seenCgroups[cgroupID]; !exists {
-				seenCgroups[cgroupID] = struct{}{}
-				out.cgroups = append(out.cgroups, cgroupID)
-			}
-		}
 	}
 	return out
 }

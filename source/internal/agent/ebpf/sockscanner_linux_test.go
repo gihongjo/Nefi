@@ -3,13 +3,48 @@
 package ebpf
 
 import (
+	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+// Repeat the full file scan, including non-established rows and map growth.
+func BenchmarkProcTCPTable(b *testing.B) {
+	for _, ipv6 := range []bool{false, true} {
+		addr := "6B57FE0A"
+		if ipv6 {
+			addr = "B80D0120000000000000000017000000"
+		}
+		var table strings.Builder
+		table.WriteString("sl local_address rem_address st tx_queue tr retrnsmt uid timeout inode\n")
+		for i := range 1024 {
+			state := "01"
+			if i%2 == 0 {
+				state = "06"
+			}
+			fmt.Fprintf(&table, "%4d: %s:9F4A %s:2328 %s 00000000:00000000 02:000002A1 00000000 65532 0 %d 2 ffff 20 4 28 10 -1\n", i, addr, addr, state, i+1)
+		}
+		path := filepath.Join(b.TempDir(), "tcp")
+		if err := os.WriteFile(path, []byte(table.String()), 0600); err != nil {
+			b.Fatal(err)
+		}
+		b.Run(fmt.Sprintf("ipv6=%t", ipv6), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				m := make(map[uint64]tcpConnInfo)
+				readTCPConnFile(m, path, ipv6)
+				if len(m) != 512 {
+					b.Fatalf("got %d established connections", len(m))
+				}
+			}
+		})
+	}
+}
 
 func TestFDRemoteEndpointLoopback(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -78,9 +113,9 @@ func TestInodeCacheReclaimsExitedPIDs(t *testing.T) {
 }
 
 func TestParseTCPConnFieldsIPv4(t *testing.T) {
-	fields := strings.Fields("0: 14C1640A:9F4A 6B57FE0A:2328 01 00000000:00000000 02:000002A1 00000000 65532 0 246872822 2 ffff89109f6e1a40 20 4 28 10 -1")
+	row := []byte("0: 14C1640A:9F4A 6B57FE0A:2328 01 00000000:00000000 02:000002A1 00000000 65532 0 246872822 2 ffff89109f6e1a40 20 4 28 10 -1")
 
-	inode, ci, ok := parseTCPConnFields(fields, false)
+	inode, ci, ok := parseTCPConnRow(row, false)
 	if !ok {
 		t.Fatalf("expected IPv4 tcp line to parse")
 	}
@@ -99,9 +134,9 @@ func TestParseTCPConnFieldsIPv4(t *testing.T) {
 }
 
 func TestParseTCPConnFieldsIPv4MappedTCP6(t *testing.T) {
-	fields := strings.Fields("2: 0000000000000000FFFF000011C1640A:2328 0000000000000000FFFF000014C1640A:9F4A 01 00000000:00000000 02:000002A8 00000000 0 0 246874473 2 ffff89111796a600 22 4 29 10 -1")
+	row := []byte("2: 0000000000000000FFFF000011C1640A:2328 0000000000000000FFFF000014C1640A:9F4A 01 00000000:00000000 02:000002A8 00000000 0 0 246874473 2 ffff89111796a600 22 4 29 10 -1")
 
-	inode, ci, ok := parseTCPConnFields(fields, true)
+	inode, ci, ok := parseTCPConnRow(row, true)
 	if !ok {
 		t.Fatalf("expected IPv4-mapped tcp6 line to parse")
 	}
@@ -120,9 +155,9 @@ func TestParseTCPConnFieldsIPv4MappedTCP6(t *testing.T) {
 }
 
 func TestParseTCPConnFieldsNativeIPv6(t *testing.T) {
-	fields := strings.Fields("0: 00000000000000000000000001000000:1F90 B80D0120000000000000000017000000:9F4A 01 00000000:00000000 00:00000000 00000000 0 0 123 1 ffff 0 0 0 0 0")
+	row := []byte("0: 00000000000000000000000001000000:1F90 B80D0120000000000000000017000000:9F4A 01 00000000:00000000 00:00000000 00000000 0 0 123 1 ffff 0 0 0 0 0")
 
-	inode, ci, ok := parseTCPConnFields(fields, true)
+	inode, ci, ok := parseTCPConnRow(row, true)
 	if !ok {
 		t.Fatalf("expected native IPv6 tcp6 line to parse")
 	}
@@ -131,5 +166,23 @@ func TestParseTCPConnFieldsNativeIPv6(t *testing.T) {
 	}
 	if got := ci.RemoteAddressString(); got != "2001:db8::17" {
 		t.Fatalf("native IPv6 address = %q, want 2001:db8::17", got)
+	}
+}
+
+func TestProcTCPRejectsInvalidRows(t *testing.T) {
+	const row = "  0: 0100007F:1F90 0100007F:9F4A 01 0:0 00:0 0 0 0 123"
+	for _, change := range [][2]string{
+		{" 01 ", " 06 "}, {" 123", ""}, {" 123", " -1"}, {":9F4A", ":0000"},
+		{"0100007F:9F4A", "00000000:9F4A"}, {"0100007F:9F4A", "FFFF:9F4A"},
+		{"0100007F:9F4A", "0100007Z:9F4A"}, {":1F90", ":10000"},
+	} {
+		if _, _, ok := parseTCPConnRow([]byte(strings.Replace(row, change[0], change[1], 1)), false); ok {
+			t.Errorf("accepted invalid change: %v", change)
+		}
+	}
+	for _, ip := range []string{"00000000000000000000000000000000", "000080FE000000000000000001000000", "000002FF000000000000000001000000"} {
+		if _, _, _, ok := parseProcNetAddress([]byte(ip), true); ok {
+			t.Errorf("accepted unspecified or unscoped link-local address: %s", ip)
+		}
 	}
 }
