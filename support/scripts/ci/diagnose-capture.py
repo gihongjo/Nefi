@@ -27,6 +27,11 @@ def profiles(name, seconds):
         return [case(n*seconds, seconds*1000, Light=True) for n in (10000, 20000, 30000, 50000)]
     if name == "steady":
         return [case(20000*seconds, seconds*1000, Light=True)]
+    if name == "split":
+        return [case(n, ms, size=size, Light=True, Split=split)
+                for n, ms, size in ((10000, 100, 100), (5000, 100, 4096),
+                                    (60000, 3000, 100), (150000, 3000, 100))
+                for split in (False, True)]
     if name == "pause":
         return [case(10000, 500, stage="decode", PauseMS=n) for n in (0, 25, 45, 55, 60, 75)]
     if name == "children":
@@ -121,7 +126,7 @@ if __name__ == "__main__":
     parser.add_argument("--context", required=True)
     parser.add_argument("--node", required=True)
     parser.add_argument("--cpu", type=int, choices=(250, 500, 1000), default=500)
-    parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "pause", "burst",
+    parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "split", "pause", "burst",
                                               "stages", "workload", "cpu", "boundary", "children"), default="smoke")
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=60)
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)

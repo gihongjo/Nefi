@@ -31,6 +31,7 @@ type lossCase struct {
 	Boundary                           bool
 	Children                           int
 	PauseMS                            int
+	Split                              bool
 }
 
 func requireOK(t *testing.T, err error) {

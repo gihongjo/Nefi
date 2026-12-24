@@ -57,6 +57,8 @@ type lossReport struct {
 	CPUUS, ThrottledUS, Throttles, GCPauseNS, GCs                          uint64
 	Submitted, Failed, Read, Filtered, Sent, Dropped, Received, MaxPending uint64
 	PeakBytes                                                              int
+	ReaderBufferBytes                                                      int
+	AllocatedBytes                                                         uint64
 	Wait, Policy, Proc, Semantic, Enqueue                                  latency
 }
 
@@ -116,6 +118,49 @@ func allowFixture(t *testing.T, loader *agentebpf.Loader, pids []uint32) {
 	requireOK(t, loader.ReplaceAllowedPIDs(pids))
 }
 
+// A/B only: one reader, one ordered analyzer. A full queue blocks the reader,
+// so the only possible source of loss remains the instrumented kernel ring.
+func splitReader(reader *ringbuf.Reader, report *lossReport, stop <-chan struct{}) func(*ringbuf.Record) error {
+	const slots = 256
+	free := make(chan *ringbuf.Record, slots)
+	ready := make(chan *ringbuf.Record, slots)
+	pool := make([]ringbuf.Record, slots)
+	for i := range pool {
+		free <- &pool[i]
+	}
+	var terminal error
+	go func() {
+		defer close(ready)
+		for {
+			select {
+			case <-stop:
+				return
+			case rec := <-free:
+				if err := reader.ReadInto(rec); err != nil {
+					terminal = err
+					return
+				}
+				ready <- rec
+			}
+		}
+	}()
+	var prev *ringbuf.Record
+	return func(raw *ringbuf.Record) error {
+		if prev != nil {
+			free <- prev
+		}
+		prev = <-ready
+		if prev == nil {
+			for i := range pool {
+				report.ReaderBufferBytes += cap(pool[i].RawSample)
+			}
+			return terminal
+		}
+		*raw = *prev
+		return nil
+	}
+}
+
 func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.Loader, pid uint32) {
 	r := lossReport{lossCase: c}
 	reader := loader.DiagnosticReader()
@@ -159,6 +204,12 @@ func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.L
 	requireOK(t, control.SetDeadline(deadline))
 	reader.SetDeadline(deadline)
 	start := time.Now()
+	read := reader.ReadInto
+	if c.Split {
+		stop := make(chan struct{})
+		defer close(stop)
+		read = splitReader(reader, &r, stop)
+	}
 	if c.Children > 0 {
 		requireOK(t, json.NewEncoder(control).Encode(true))
 	} else {
@@ -183,7 +234,7 @@ readLoop:
 			time.Sleep(time.Duration(c.PauseMS) * time.Millisecond)
 			r.PausedUS = time.Since(pause).Microseconds()
 		}
-		err := reader.ReadInto(&raw)
+		err := read(&raw)
 		if errors.Is(err, ringbuf.ErrFlushed) {
 			break
 		}
@@ -293,6 +344,9 @@ readLoop:
 		}
 	}
 	requireOK(t, <-done)
+	if !c.Split {
+		r.ReaderBufferBytes = cap(raw.RawSample)
+	}
 	r.CaptureUS = time.Since(start).Microseconds()
 	cpu1 := readCPUStat(path)
 	runtime.ReadMemStats(&mem1)
@@ -303,6 +357,7 @@ readLoop:
 	r.ThrottledUS = cpu1.throttled - cpu0.throttled
 	r.Throttles = cpu1.periods - cpu0.periods
 	r.GCs = uint64(mem1.NumGC - mem0.NumGC)
+	r.AllocatedBytes = mem1.TotalAlloc - mem0.TotalAlloc
 	r.GCPauseNS = mem1.PauseTotalNs - mem0.PauseTotalNs
 	after, err := loader.BPFStats()
 	requireOK(t, err)
