@@ -29,6 +29,7 @@ typedef short          s16;
 #define MAX_MSG_SIZE 4096
 #define PROBE_BUF_SIZE 64
 #define SPLIT_BODY_CAPTURE_SIZE (PROBE_BUF_SIZE - 4)
+#include "include/nefi_capture.h"
 #define AF_INET 2
 #define AF_INET6 10
 
@@ -997,7 +998,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 						    (void *)(a->buf + i));
 		}
 	} else {
-		bpf_probe_read_user(probe, probe_len + 1, (void *)a->buf);
+		bpf_probe_read_user(probe, capture_size(bytes, PROBE_BUF_SIZE), (void *)a->buf);
 	}
 
 	struct conn_state_t *cs = bpf_map_lookup_elem(&conn_state, &conn_key);
@@ -1107,10 +1108,6 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	}
 	event->_pad = 0;
 
-	u32 copy = (u32)bytes;
-	if (copy >= MAX_MSG_SIZE)
-		copy = MAX_MSG_SIZE - 1;
-	copy &= (MAX_MSG_SIZE - 1);
 	if (a->prefix_len == 4) {
 		event->msg[0] = a->prefix[0];
 		event->msg[1] = a->prefix[1];
@@ -1134,7 +1131,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 						    (void *)(a->buf + i));
 		}
 	} else {
-		bpf_probe_read_user(&event->msg, copy + 1, (void *)a->buf);
+		bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)a->buf);
 	}
 
 	inc_event_stat(EVENT_STAT_MAIN_SUBMITTED);

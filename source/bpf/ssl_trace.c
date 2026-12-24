@@ -60,6 +60,7 @@ struct sockaddr_in6 {
 };
 
 #define MAX_MSG_SIZE 4096
+#include "include/nefi_capture.h"
 
 // Protocol / message-type constants — must match nefi_trace.c and model/events.go
 #define PROTO_TLS    13
@@ -482,11 +483,7 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 	event->msg_type     = (direction == 0) ? MSG_REQUEST : MSG_RESPONSE;
 	bpf_get_current_comm(&event->comm, sizeof(event->comm));
 
-	u32 copy = (u32)bytes;
-	if (copy >= MAX_MSG_SIZE)
-		copy = MAX_MSG_SIZE - 1;
-	copy &= (MAX_MSG_SIZE - 1); // verifier: prove copy < MAX_MSG_SIZE
-	bpf_probe_read_user(&event->msg, copy + 1, (void *)buf_addr);
+	bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)buf_addr);
 
 	inc_event_stat(EVENT_STAT_SSL_SUBMITTED);
 	bpf_ringbuf_submit(event, 0);

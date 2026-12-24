@@ -20,7 +20,7 @@ def profiles(name, seconds):
         return [case(500), case(2000, stage="raw"), case(500, Offline=True)]
     if name == "boundary":
         return [case(100, stage="decode", size=n, Boundary=edge)
-                for n in (100, 1024, 4095, 4096) for edge in (False, True)]
+                for n in (50, 63, 64, 100, 1024, 4095, 4096) for edge in (False, True)]
     if name == "rate":
         return [case(n*seconds, seconds*1000) for n in (100, 500, 1000, 2000, 5000, 10000, 20000)]
     if name == "ceiling":

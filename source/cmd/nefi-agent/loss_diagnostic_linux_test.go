@@ -340,7 +340,7 @@ readLoop:
 	data, err := json.Marshal(r)
 	requireOK(t, err)
 	fmt.Printf("LOSS %s\n", data)
-	if r.Read != r.Submitted || r.Submitted+r.Failed != uint64(c.Events) || r.Filtered != 0 || r.Received != r.Sent || r.Dropped != 0 {
+	if r.Read != r.Submitted || r.Submitted+r.Failed != uint64(c.Events) || r.Filtered != 0 || r.Received != r.Sent || r.Dropped != 0 || r.InvalidSequence != 0 {
 		t.Fatal("unaccounted or downstream losses")
 	}
 }
