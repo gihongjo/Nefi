@@ -53,7 +53,7 @@ func loadError(probe string, err error) error {
 // separate probes when diagnosing a failed main collection load.
 func logTracepointHelpers() {
 	for _, helper := range []asm.BuiltinFunc{
-		asm.FnGetCurrentCgroupId, asm.FnProbeReadUser, asm.FnRingbufReserve, asm.FnRingbufSubmit,
+		asm.FnGetCurrentCgroupId, asm.FnProbeReadUser, asm.FnRingbufOutput,
 	} {
 		log.Printf("[BPF] tracepoint helper=%s status=%s", helper,
 			probeStatus(features.HaveProgramHelper(ciliumebpf.TracePoint, helper)))

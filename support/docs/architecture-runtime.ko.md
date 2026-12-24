@@ -88,7 +88,10 @@ Kubernetes/Kustomize다. BPF object는 빌드 때 생성하고 Go loader가 로�
 ### DataEvent: 커널에서 agent로
 
 [BPF C 구조체](../../source/bpf/nefi_trace.c)와 [Go 구조체](../../source/internal/model/events.go)가 대응한다.
-현재 ABI는 **4160 bytes packed layout**이며 최대 4096-byte 메시지 영역을 포함한다.
+현재 ABI의 최대 크기는 **4160 bytes packed layout**이며 최대 4096-byte 메시지 영역을 포함한다.
+메인·TLS·gRPC는 각 BPF 컬렉션의 CPU별 임시 버퍼 하나에서 64바이트 헤더와
+`min(msg_size, 4096)`바이트만 `bpf_ringbuf_output`으로 공유 링에 기록한다. 커널 헤더 8바이트와
+8바이트 정렬을 포함하면 100바이트 캡처는 176바이트, 4096바이트 캡처는 4168바이트를 점유한다.
 PID, FD, 방향, protocol 번호, 상대 주소, 관측 시각과 제한된 원문이 들어 있다.
 C/Go 필드 순서·크기를 함께 맞춰야 하며, 연결 수명 ID와 방향별 연속성 정보는 아직 없다.
 
@@ -479,7 +482,7 @@ PID/cgroup 갱신 10초, gRPC scanner 5초, TCP scanner 30초, telemetry 10초�
 
 | 지점 | 정책 | 신호 |
 | --- | --- | --- |
-| BPF ring buffer | 4MiB. reserve 실패 시 event 생략 | `bpf_*_ringbuf_reserve_failed` |
+| BPF ring buffer | 4MiB. 출력 실패 시 event 생략 | `bpf_*_ringbuf_reserve_failed` |
 | sender queue | 기본 512개 + 필요 시 최대 4MiB 직렬화 버퍼. 한도 초과 시 새 메시지 drop | `events_dropped`, hint/telemetry drop |
 | gRPC 전송 | 실패한 event drop. 1~30초 backoff로 재연결 | sent/drop과 연결 상태 |
 | Store 구독 채널 | 구독자당 256개. 느리면 전달 생략 | `store_subscriber_drops` |
@@ -500,7 +503,7 @@ PID/cgroup 허용 목록은 최대 항목 수를 유지하되 항목별 메모�
 캐시가 있을 때만 2초마다 만료 항목을 정리하므로 종료된 PID도 다시 조회할 필요 없이 제거된다.
 TCP 테이블은 연결 상태가 `ESTABLISHED`인 행만 inode까지 파싱하고 IP를 바이너리로 검증한다.
 1,024행(연결 512개) 기준 비교: `go test -run '^$' -bench BenchmarkProcTCPTable -benchmem ./source/internal/agent/ebpf`.
-I/O마다 갱신되는 인자 map은 선할당을 유지한다. 소비자는 4160바이트 packed 레코드와
+I/O마다 갱신되는 인자 map은 선할당을 유지한다. 소비자는 가변 길이 packed 레코드와
 디코딩된 이벤트를 재사용한다. 다음 읽기 이후에도 보관하는 데이터는 복사해야 한다.
 디코더 비교: `go test -bench BenchmarkEventDecode -benchmem ./source/internal/agent/ebpf`.
 

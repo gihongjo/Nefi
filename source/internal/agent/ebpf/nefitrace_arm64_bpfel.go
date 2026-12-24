@@ -117,6 +117,7 @@ type nefiTraceMapSpecs struct {
 	AllowedPids        *ebpf.MapSpec `ebpf:"allowed_pids"`
 	ConnInfo           *ebpf.MapSpec `ebpf:"conn_info"`
 	ConnState          *ebpf.MapSpec `ebpf:"conn_state"`
+	EventScratch       *ebpf.MapSpec `ebpf:"event_scratch"`
 	EventStats         *ebpf.MapSpec `ebpf:"event_stats"`
 	Events             *ebpf.MapSpec `ebpf:"events"`
 	ProtocolEnableMask *ebpf.MapSpec `ebpf:"protocol_enable_mask"`
@@ -156,6 +157,7 @@ type nefiTraceMaps struct {
 	AllowedPids        *ebpf.Map `ebpf:"allowed_pids"`
 	ConnInfo           *ebpf.Map `ebpf:"conn_info"`
 	ConnState          *ebpf.Map `ebpf:"conn_state"`
+	EventScratch       *ebpf.Map `ebpf:"event_scratch"`
 	EventStats         *ebpf.Map `ebpf:"event_stats"`
 	Events             *ebpf.Map `ebpf:"events"`
 	ProtocolEnableMask *ebpf.Map `ebpf:"protocol_enable_mask"`
@@ -171,6 +173,7 @@ func (m *nefiTraceMaps) Close() error {
 		m.AllowedPids,
 		m.ConnInfo,
 		m.ConnState,
+		m.EventScratch,
 		m.EventStats,
 		m.Events,
 		m.ProtocolEnableMask,

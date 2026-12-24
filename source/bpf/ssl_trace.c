@@ -190,6 +190,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 4 * 1024 * 1024); // 4 MB placeholder
 } events SEC(".maps");
+#include "include/nefi_ring.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -446,7 +447,7 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 	if (!is_allowed_target(pid))
 		return 0;
 
-	struct data_event_t *event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
+	struct data_event_t *event = begin_event();
 	if (!event) {
 		inc_event_stat(EVENT_STAT_SSL_RESERVE_FAILED);
 		return 0;
@@ -485,8 +486,10 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 
 	bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)buf_addr);
 
-	inc_event_stat(EVENT_STAT_SSL_SUBMITTED);
-	bpf_ringbuf_submit(event, 0);
+	if (output_event(event))
+		inc_event_stat(EVENT_STAT_SSL_RESERVE_FAILED);
+	else
+		inc_event_stat(EVENT_STAT_SSL_SUBMITTED);
 	return 0;
 }
 

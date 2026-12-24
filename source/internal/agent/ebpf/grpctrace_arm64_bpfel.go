@@ -63,9 +63,10 @@ type grpcTraceProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type grpcTraceMapSpecs struct {
-	AllowedPids *ebpf.MapSpec `ebpf:"allowed_pids"`
-	EventStats  *ebpf.MapSpec `ebpf:"event_stats"`
-	Events      *ebpf.MapSpec `ebpf:"events"`
+	AllowedPids  *ebpf.MapSpec `ebpf:"allowed_pids"`
+	EventScratch *ebpf.MapSpec `ebpf:"event_scratch"`
+	EventStats   *ebpf.MapSpec `ebpf:"event_stats"`
+	Events       *ebpf.MapSpec `ebpf:"events"`
 }
 
 // grpcTraceVariableSpecs contains global variables before they are loaded into the kernel.
@@ -94,14 +95,16 @@ func (o *grpcTraceObjects) Close() error {
 //
 // It can be passed to loadGrpcTraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type grpcTraceMaps struct {
-	AllowedPids *ebpf.Map `ebpf:"allowed_pids"`
-	EventStats  *ebpf.Map `ebpf:"event_stats"`
-	Events      *ebpf.Map `ebpf:"events"`
+	AllowedPids  *ebpf.Map `ebpf:"allowed_pids"`
+	EventScratch *ebpf.Map `ebpf:"event_scratch"`
+	EventStats   *ebpf.Map `ebpf:"event_stats"`
+	Events       *ebpf.Map `ebpf:"events"`
 }
 
 func (m *grpcTraceMaps) Close() error {
 	return _GrpcTraceClose(
 		m.AllowedPids,
+		m.EventScratch,
 		m.EventStats,
 		m.Events,
 	)

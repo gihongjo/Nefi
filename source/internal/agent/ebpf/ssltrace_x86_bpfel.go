@@ -128,6 +128,7 @@ type sslTraceMapSpecs struct {
 	AllowedCgroups        *ebpf.MapSpec `ebpf:"allowed_cgroups"`
 	AllowedPids           *ebpf.MapSpec `ebpf:"allowed_pids"`
 	ConnInfo              *ebpf.MapSpec `ebpf:"conn_info"`
+	EventScratch          *ebpf.MapSpec `ebpf:"event_scratch"`
 	EventStats            *ebpf.MapSpec `ebpf:"event_stats"`
 	Events                *ebpf.MapSpec `ebpf:"events"`
 	InheritedAllowedPids  *ebpf.MapSpec `ebpf:"inherited_allowed_pids"`
@@ -170,6 +171,7 @@ type sslTraceMaps struct {
 	AllowedCgroups        *ebpf.Map `ebpf:"allowed_cgroups"`
 	AllowedPids           *ebpf.Map `ebpf:"allowed_pids"`
 	ConnInfo              *ebpf.Map `ebpf:"conn_info"`
+	EventScratch          *ebpf.Map `ebpf:"event_scratch"`
 	EventStats            *ebpf.Map `ebpf:"event_stats"`
 	Events                *ebpf.Map `ebpf:"events"`
 	InheritedAllowedPids  *ebpf.Map `ebpf:"inherited_allowed_pids"`
@@ -188,6 +190,7 @@ func (m *sslTraceMaps) Close() error {
 		m.AllowedCgroups,
 		m.AllowedPids,
 		m.ConnInfo,
+		m.EventScratch,
 		m.EventStats,
 		m.Events,
 		m.InheritedAllowedPids,

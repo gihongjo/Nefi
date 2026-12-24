@@ -53,6 +53,9 @@ func liveCapture(t *testing.T, partial bool) {
 	ssl, err := NewSSLLoader(l.EventsMap(), l.EventStatsMap(), l.ConnInfoMap())
 	must(err)
 	defer ssl.Close()
+	grpc, err := NewGRPCLoader(l.EventsMap(), l.EventStatsMap(), nil)
+	must(err)
+	defer grpc.Close()
 	for name, prog := range map[string]*ciliumebpf.Program{
 		"sched_process_fork": ssl.objs.TpSchedProcessForkSsl,
 		"sched_process_exit": ssl.objs.TpSchedProcessExitSsl,
@@ -165,6 +168,9 @@ func liveCapture(t *testing.T, partial bool) {
 		for _, direction := range []uint8{0, 1} {
 			must(l.ReadInto(&record))
 			event := &record.Event
+			if len(record.raw.RawSample) != 64+len(request) || !slices.Equal(event.Payload(), request) {
+				t.Fatalf("%s: wrong capture length or content", method)
+			}
 			if event.PID != pid || event.Protocol != model.ProtoHTTP || event.Direction != direction {
 				t.Fatalf("%s: want HTTP direction %d for self, got pid=%d protocol=%v direction=%d",
 					method, direction, event.PID, event.Protocol, event.Direction)
@@ -185,13 +191,15 @@ func liveBurst(t *testing.T, l *Loader, client, server net.Conn, request []byte)
 	}
 	in := make([]byte, len(request))
 	var pausedCapacity uint64
+	stride := ringRecordBytes(64 + len(request))
+	capacity := (l.reader.BufferSize() - 1) / stride
 	for _, tc := range []struct {
 		name   string
 		pairs  int
 		paused bool
 	}{
-		{"paused", 1024, true},
-		{"active", 10000, false},
+		{"paused", capacity/2 + 512, true},
+		{"active", max(capacity, 10000), false},
 	} {
 		before, err := l.BPFStats()
 		if err != nil {
@@ -257,7 +265,7 @@ func liveBurst(t *testing.T, l *Loader, client, server net.Conn, request []byte)
 				t.Fatal("expected a full ring with both submitted and failed events")
 			}
 			peak := l.TakeRingPeak()
-			if peak.Bytes != uint32(submitted)*4168 || peak.HeadProtocol != model.ProtoHTTP || int(peak.HeadCaptureBytes) != len(request) {
+			if submitted != uint64(capacity) || peak.Bytes != uint32(submitted)*uint32(stride) || peak.HeadProtocol != model.ProtoHTTP || int(peak.HeadCaptureBytes) != len(request) {
 				t.Fatalf("unexpected full-ring peak: %+v", peak)
 			}
 			pausedCapacity = submitted

@@ -91,7 +91,7 @@ func (m MsgType) String() string {
 // DataEvent matches the packed BPF struct data_event_t.
 // Field order and sizes must exactly match the C definition.
 //
-// C layout (packed, 4160 bytes total):
+// C layout (packed, 4160 bytes maximum; the ring omits the unused Msg tail):
 //
 //	u64 timestamp_ns  u32 pid  u32 fd  u32 msg_size
 //	u8 direction  u8 protocol  u8 msg_type  char comm[16]

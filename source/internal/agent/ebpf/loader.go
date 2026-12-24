@@ -128,12 +128,14 @@ func (l *Loader) ReadInto(rec *EventRecord) error {
 // Include the current record, the 8-byte kernel header and alignment. Only
 // the single reader increases this value; telemetry can only reset it.
 func (l *Loader) observeBacklog(rec *ringbuf.Record, event *model.DataEvent) {
-	used := uint32(rec.Remaining + 8 + (len(rec.RawSample)+7)&^7)
+	used := uint32(rec.Remaining + ringRecordBytes(len(rec.RawSample)))
 	if used > uint32(l.peak.Load()>>32) {
 		// Publish one consistent sample, not a pointer to the reused event.
 		l.peak.Store(uint64(used)<<32 | uint64(event.Protocol)<<24 | uint64(min(event.MsgSize, model.MaxMsgSize)))
 	}
 }
+
+func ringRecordBytes(sample int) int { return 8 + (sample+7)&^7 }
 
 // RingPeak describes the head record when the reader saw its largest backlog,
 // not the event that failed reservation (which never reached the reader).
@@ -161,13 +163,22 @@ func (l *Loader) Read() (*model.DataEvent, error) {
 // alignment differs. Decode scalars explicitly and bulk-copy the arrays.
 func decodeEvent(e *model.DataEvent, b []byte) error {
 	const header = 64
-	if len(b) != header+model.MaxMsgSize {
+	if len(b) < header {
 		return fmt.Errorf("unexpected data_event_t size: %d", len(b))
+	}
+	size := binary.LittleEndian.Uint32(b[16:])
+	n := min(size, model.MaxMsgSize)
+	if len(b) != header+int(n) {
+		return fmt.Errorf("event size %d inconsistent with msg_size %d", len(b), size)
+	}
+	// Erase only the previously populated tail on a long-to-short transition.
+	if prev := min(e.MsgSize, model.MaxMsgSize); prev > n {
+		clear(e.Msg[n:prev])
 	}
 	e.TimestampNs = binary.LittleEndian.Uint64(b)
 	e.PID = binary.LittleEndian.Uint32(b[8:])
 	e.FD = binary.LittleEndian.Uint32(b[12:])
-	e.MsgSize = binary.LittleEndian.Uint32(b[16:])
+	e.MsgSize = size
 	e.Direction = b[20]
 	e.Protocol = model.Protocol(b[21])
 	e.MsgType = model.MsgType(b[22])

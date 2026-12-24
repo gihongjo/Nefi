@@ -146,6 +146,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 4 * 1024 * 1024);
 } events SEC(".maps");
+#include "include/nefi_ring.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -208,7 +209,7 @@ static __always_inline int emit_header_event(u32 pid, u32 stream_id,
 	if (!is_allowed_pid(pid))
 		return 0;
 
-	struct data_event_t *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+	struct data_event_t *ev = begin_event();
 	if (!ev) {
 		inc_event_stat(EVENT_STAT_GRPC_RESERVE_FAILED);
 		return 0;
@@ -254,8 +255,10 @@ static __always_inline int emit_header_event(u32 pid, u32 stream_id,
 
 	ev->msg_size = v_off + v_len + 1;
 
-	inc_event_stat(EVENT_STAT_GRPC_SUBMITTED);
-	bpf_ringbuf_submit(ev, 0);
+	if (output_event(ev))
+		inc_event_stat(EVENT_STAT_GRPC_RESERVE_FAILED);
+	else
+		inc_event_stat(EVENT_STAT_GRPC_SUBMITTED);
 	return 0;
 }
 

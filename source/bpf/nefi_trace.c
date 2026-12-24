@@ -182,6 +182,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 4 * 1024 * 1024); // 4 MB
 } events SEC(".maps");
+#include "include/nefi_ring.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -976,8 +977,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		return 0;
 
 	// ── Phase 1: protocol inference on a small stack buffer ──
-	// This keeps all inference branches OUTSIDE the ringbuf alloc window
-	// so the verifier can track the alloc_mem pointer without blowing up.
+	// Only populate the larger scratch record after protocol filtering.
 	char probe[PROBE_BUF_SIZE];
 	__builtin_memset(probe, 0, PROBE_BUF_SIZE);
 	u32 probe_len = (u32)bytes;
@@ -1074,8 +1074,8 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	if (!protocol_enabled(proto_mask, proto))
 		return 0;
 
-	// ── Phase 2: ringbuf reserve + payload copy (simple, verifier-friendly) ──
-	struct data_event_t *event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
+	// ── Phase 2: build the captured prefix and publish it atomically ──
+	struct data_event_t *event = begin_event();
 	if (!event) {
 		inc_event_stat(EVENT_STAT_MAIN_RESERVE_FAILED);
 		return 0;
@@ -1134,8 +1134,10 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)a->buf);
 	}
 
-	inc_event_stat(EVENT_STAT_MAIN_SUBMITTED);
-	bpf_ringbuf_submit(event, 0);
+	if (output_event(event))
+		inc_event_stat(EVENT_STAT_MAIN_RESERVE_FAILED);
+	else
+		inc_event_stat(EVENT_STAT_MAIN_SUBMITTED);
 	return 0;
 }
 

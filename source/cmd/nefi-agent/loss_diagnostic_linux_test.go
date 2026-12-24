@@ -189,7 +189,7 @@ readLoop:
 		}
 		requireOK(t, err)
 		r.Read++
-		r.PeakBytes = max(r.PeakBytes, raw.Remaining+len(raw.RawSample)+8)
+		r.PeakBytes = max(r.PeakBytes, raw.Remaining+8+(len(raw.RawSample)+7)&^7)
 		if c.Stage == "raw" {
 			continue
 		}

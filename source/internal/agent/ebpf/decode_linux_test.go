@@ -45,14 +45,18 @@ func TestDecodePackedEvent(t *testing.T) {
 	for i := range data {
 		data[i] = byte(i*13 + 7)
 	}
-	for _, size := range []int{model.MaxMsgSize, 3, 0} {
+	for _, size := range []int{model.MaxMsgSize + 90, model.MaxMsgSize, 4095, 100, 3, 0} {
 		binary.LittleEndian.PutUint32(data[16:], uint32(size))
-		clear(data[64+size:])
+		end := 64 + min(size, model.MaxMsgSize)
+		clear(data[end:])
 		if err := binary.Read(bytes.NewReader(data), binary.LittleEndian, &want); err != nil {
 			t.Fatal(err)
 		}
-		if err := decodeEvent(&got, data); err != nil || got != want {
+		if err := decodeEvent(&got, data[:end]); err != nil || got != want {
 			t.Fatalf("packed decode mismatch at payload size %d: %v", size, err)
+		}
+		if decodeEvent(&got, data[:end-1]) == nil || got != want {
+			t.Fatalf("truncation accepted or mutated event at size %d", size)
 		}
 	}
 	for _, invalid := range [][]byte{nil, data[:len(data)-1], append(data, 0)} {
@@ -65,6 +69,7 @@ func TestDecodePackedEvent(t *testing.T) {
 func BenchmarkEventDecode(b *testing.B) {
 	var e model.DataEvent
 	data := make([]byte, binary.Size(e))
+	binary.LittleEndian.PutUint32(data[16:], model.MaxMsgSize)
 	b.Run("binary.Read", func(b *testing.B) {
 		for b.Loop() {
 			if err := binary.Read(bytes.NewReader(data), binary.LittleEndian, &e); err != nil {
