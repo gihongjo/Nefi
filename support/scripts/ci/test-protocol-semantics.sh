@@ -45,9 +45,9 @@ required = [
     "after a connection is pinned",
     "proto == PROTO_MYSQL || proto == PROTO_KAFKA",
     "static __always_inline void capture_iov_args",
-    "a->prefix_len = 4;",
-    "probe[0] = a->prefix[0];",
-    "event->msg[0] = a->prefix[0];",
+    "a->body = body;",
+    "bpf_probe_read_user(probe, 4, (void *)a->buf);",
+    "__builtin_memcpy(event->msg, probe, PROBE_BUF_SIZE);",
     "saved_split_header = 1;",
     "Header-only MySQL/Kafka split events only prime conn_state.",
 ]

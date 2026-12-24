@@ -130,7 +130,8 @@ func liveCapture(t *testing.T, partial bool) {
 	}
 	var record EventRecord
 	var submitted uint64
-	for _, method := range []string{"read/write", "sendmsg/recvmsg", "readv/writev", "sendto/recvfrom"} {
+	for _, method := range []string{"read/write", "sendmsg/recvmsg", "readv/writev", "split4", "split32", "sendto/recvfrom"} {
+		captured := request
 		switch method {
 		case "read/write":
 			_, err = client.Write(request)
@@ -140,6 +141,17 @@ func liveCapture(t *testing.T, partial bool) {
 		case "readv/writev":
 			run(tx.Write, func(fd int) (int, error) { return unix.Writev(fd, [][]byte{request}) })
 			run(rx.Read, func(fd int) (int, error) { return unix.Readv(fd, [][]byte{in}) })
+		case "split4", "split32":
+			// Do not let a contiguous source or stale receive buffer mask an overread.
+			n := 4
+			if method == "split32" {
+				n = 32
+				captured = request[:n]
+			}
+			first := slices.Clone(request[:n])
+			dst := make([]byte, n)
+			run(tx.Write, func(fd int) (int, error) { return unix.Writev(fd, [][]byte{first, request[n:]}) })
+			run(rx.Read, func(fd int) (int, error) { return unix.Readv(fd, [][]byte{dst, in[n:]}) })
 		case "sendmsg/recvmsg":
 			run(tx.Write, func(fd int) (int, error) { return unix.SendmsgN(fd, request, nil, nil, 0) })
 			run(rx.Read, func(fd int) (int, error) {
@@ -168,7 +180,7 @@ func liveCapture(t *testing.T, partial bool) {
 		for _, direction := range []uint8{0, 1} {
 			must(l.ReadInto(&record))
 			event := &record.Event
-			if len(record.raw.RawSample) != 64+len(request) || !slices.Equal(event.Payload(), request) {
+			if len(record.raw.RawSample) != 64+len(captured) || !slices.Equal(event.Payload(), captured) {
 				t.Fatalf("%s: wrong capture length or content", method)
 			}
 			if event.PID != pid || event.Protocol != model.ProtoHTTP || event.Direction != direction {

@@ -115,10 +115,9 @@ _Static_assert(__builtin_offsetof(struct data_event_t, msg) == 64, "data_event_t
 
 struct args_t {
 	u64 buf; // userspace buffer pointer
+	u64 body; // optional second vector after a 4-byte prefix
 	u32 fd;
-	u32 prefix_len;
-	u32 body_len;
-	char prefix[4];
+	u32 segment_len; // length of body, or of first vector if unsplit
 };
 
 // Per-connection remote endpoint info (populated on accept/connect).
@@ -337,7 +336,10 @@ static __always_inline void capture_iov_args(struct args_t *a, u64 iov_ptr,
 	bpf_probe_read_user(&buf, sizeof(buf), (void *)iov_ptr);
 	bpf_probe_read_user(&len, sizeof(len), (void *)(iov_ptr + 8));
 
+	if (!len || !buf)
+		return;
 	a->buf = buf;
+	a->segment_len = len > 0xffffffffULL ? 0xffffffffU : (u32)len;
 	a->fd = fd;
 
 	if (iov_count <= 1 || len != 4)
@@ -353,20 +355,19 @@ static __always_inline void capture_iov_args(struct args_t *a, u64 iov_ptr,
 	if (body_len > SPLIT_BODY_CAPTURE_SIZE)
 		body_len = SPLIT_BODY_CAPTURE_SIZE;
 
-	bpf_probe_read_user(a->prefix, sizeof(a->prefix), (void *)buf);
-	a->prefix_len = 4;
-	a->body_len = (u32)body_len;
-	a->buf = body;
+	// Save pointers only. For readv/recvmsg, both buffers are populated on exit.
+	a->body = body;
+	a->segment_len = (u32)body_len;
 }
 
 static __always_inline u32 split_body_capture_len(struct args_t *a, u32 total)
 {
-	if (total <= 4 || a->prefix_len != 4)
+	if (total <= 4 || !a->body)
 		return 0;
 
 	u32 body = total - 4;
-	if (body > a->body_len)
-		body = a->body_len;
+	if (body > a->segment_len)
+		body = a->segment_len;
 	if (body > SPLIT_BODY_CAPTURE_SIZE)
 		body = SPLIT_BODY_CAPTURE_SIZE;
 	body &= (PROBE_BUF_SIZE - 1);
@@ -978,6 +979,9 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 
 	// ── Phase 1: protocol inference on a small stack buffer ──
 	// Only populate the larger scratch record after protocol filtering.
+	// A vector syscall returns a total across discontiguous buffers.
+	if (!a->body && a->segment_len && bytes > a->segment_len)
+		bytes = a->segment_len;
 	char probe[PROBE_BUF_SIZE];
 	__builtin_memset(probe, 0, PROBE_BUF_SIZE);
 	u32 probe_len = (u32)bytes;
@@ -985,17 +989,14 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		probe_len = PROBE_BUF_SIZE - 1;
 	probe_len &= (PROBE_BUF_SIZE - 1); // verifier: prove max 63
 	u32 split_body_len = split_body_capture_len(a, (u32)bytes);
-	if (a->prefix_len == 4) {
-		probe[0] = a->prefix[0];
-		probe[1] = a->prefix[1];
-		probe[2] = a->prefix[2];
-		probe[3] = a->prefix[3];
+	if (split_body_len) {
+		bpf_probe_read_user(probe, 4, (void *)a->buf);
 		probe_len = 4 + split_body_len;
 #pragma unroll
 		for (int i = 0; i < SPLIT_BODY_CAPTURE_SIZE; i++) {
 			if (i < split_body_len)
 				bpf_probe_read_user(&probe[4 + i], 1,
-						    (void *)(a->buf + i));
+						    (void *)(a->body + i));
 		}
 	} else {
 		bpf_probe_read_user(probe, capture_size(bytes, PROBE_BUF_SIZE), (void *)a->buf);
@@ -1086,7 +1087,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	event->fd        = a->fd;
 	event->direction = direction;
 	u32 msg_size = (u32)bytes;
-	if (a->prefix_len == 4)
+	if (split_body_len)
 		msg_size = 4 + split_body_len;
 	else if (state_split_body_len > 0)
 		msg_size = 4 + state_split_body_len;
@@ -1108,17 +1109,8 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	}
 	event->_pad = 0;
 
-	if (a->prefix_len == 4) {
-		event->msg[0] = a->prefix[0];
-		event->msg[1] = a->prefix[1];
-		event->msg[2] = a->prefix[2];
-		event->msg[3] = a->prefix[3];
-#pragma unroll
-		for (int i = 0; i < SPLIT_BODY_CAPTURE_SIZE; i++) {
-			if (i < split_body_len)
-				bpf_probe_read_user(&event->msg[4 + i], 1,
-						    (void *)(a->buf + i));
-		}
+	if (split_body_len) {
+		__builtin_memcpy(event->msg, probe, PROBE_BUF_SIZE);
 	} else if (state_split_body_len > 0) {
 		event->msg[0] = state_prefix[0];
 		event->msg[1] = state_prefix[1];

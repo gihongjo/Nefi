@@ -15,11 +15,10 @@ import (
 type nefiTraceAcceptArgsT struct{ SockaddrPtr uint64 }
 
 type nefiTraceArgsT struct {
-	Buf       uint64
-	Fd        uint32
-	PrefixLen uint32
-	BodyLen   uint32
-	Prefix    [4]int8
+	Buf        uint64
+	Body       uint64
+	Fd         uint32
+	SegmentLen uint32
 }
 
 type nefiTraceConnInfoT struct {
