@@ -186,15 +186,18 @@ latency는 해당 관측 지점의 요청/응답 시간 차다. 순수 network R
 
 1. CLI 설정을 검증하고 Go soft memory limit과 자체 상태 로그를 설정한다.
 2. Kubernetes resolver를 초기화한다. 초기화 실패 시 안전한 대상 선택을 위해 종료한다.
-3. 기본 BPF를 로드·attach하고 protocol mask와 PID/cgroup allowlist를 설정한다.
-4. 설정에 따라 기존 socket seed와 선택형 TLS/gRPC loader·scanner를 시작한다.
-5. server 주소가 있으면 sender, telemetry, TCP scanner와 semantic enricher를 시작한다.
-6. ring buffer를 읽으며 filtering, 식별, parsing, 전송을 반복한다.
+3. server 주소가 있으면 sender 연결을 시작하고, 기본 BPF를 로드·attach한 뒤 protocol mask를 설정한다.
+4. ring buffer 소비자를 먼저 시작하고 PID/cgroup allowlist를 채운다. 소비자는 이벤트를 순서대로 해석하고 전송한다.
+5. 소비 중에 기존 socket seed와 선택형 TLS/gRPC loader·scanner를 초기화한다.
+6. CO-RE 재배치가 끝나면 커널 BTF 캐시를 비운다. server 주소가 있으면 telemetry와 TCP scanner를 시작한다.
 
 server 주소가 없으면 stdout/debug 경로다. 이때 server 전송용 semantic pipeline과 TCP hint 전송을 시작하지 않는다.
 
 ### 커널 호환성 확인
 
+- 시작 로그에 커널·아키텍처, ring buffer와 tracepoint 지원 여부, fork 타입 출처,
+  실제 연결한 hook 수와 write 경로가 표시된다. 사전 검사 결과로 수집을 건너뛰지 않는다.
+  기본 BPF 로드 실패 시에만 주요 helper를 추가 검사하며 verifier 거부와 attach 실패를 구분한다.
 - 기본 및 SSL BPF는 `sched_process_fork`의 `parent_pid`, `child_pid`를 CO-RE로 재배치한다.
   커널 BTF 또는 해당 타입이 없으면 tracefs `format`에서 두 필드 위치를 읽어 재배치한다.
   고정 길이 `comm`이나 커널 버전으로 위치를 추정하지 않는다.
@@ -466,6 +469,11 @@ PID/cgroup 갱신 10초, gRPC scanner 5초, TCP scanner 30초, telemetry 10초�
 bucket이 최대 300개여도 endpoint/edge cardinality와 구독자 수에 따라 메모리는 달라진다.
 
 ### 메모리와 자체 진단
+
+PID/cgroup 허용 목록은 최대 항목 수를 유지하되 항목별 메모리를 필요할 때 할당한다.
+I/O마다 갱신되는 인자 map은 선할당을 유지한다. 소비자는 4160바이트 packed 레코드와
+디코딩된 이벤트를 재사용한다. 다음 읽기 이후에도 보관하는 데이터는 복사해야 한다.
+디코더 비교: `go test -bench BenchmarkEventDecode -benchmem ./source/internal/agent/ebpf`.
 
 agent에는 protocol별 TTL/cap이 있다. 일반 pending TTL은 30초이며,
 MySQL/PostgreSQL/CQL prepared metadata는 5분·최대 2048개 같은 별도 한도를 사용한다.

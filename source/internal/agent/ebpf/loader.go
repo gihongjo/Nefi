@@ -34,7 +34,6 @@ package ebpf
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -58,6 +57,7 @@ type Loader struct {
 
 // New loads the BPF objects, attaches tracepoints, and opens the ring buffer.
 func New() (*Loader, error) {
+	logKernelCapabilities()
 	kernelTypes, err := forkKernelTypes()
 	if err != nil {
 		return nil, err
@@ -67,14 +67,15 @@ func New() (*Loader, error) {
 	}
 	var objs nefiTraceObjects
 	if err := loadNefiTraceObjects(&objs, opts); err != nil {
-		return nil, fmt.Errorf("loading BPF objects: %w", err)
+		logTracepointHelpers()
+		return nil, loadError("main", err)
 	}
 
 	l := &Loader{objs: objs}
 
 	if err := l.attach(); err != nil {
 		objs.Close()
-		return nil, fmt.Errorf("attaching tracepoints: %w", err)
+		return nil, fmt.Errorf("BPF probe=main stage=attach: %w", err)
 	}
 
 	reader, err := ringbuf.NewReader(objs.Events)
@@ -114,7 +115,6 @@ func (l *Loader) attach() error {
 	}
 	if bytes.Contains(format, []byte("field:__data_loc")) {
 		write = entry{"raw_syscalls", "sys_enter", l.objs.TpRawEnterWrite}
-		log.Print("[BPF] dynamic sys_enter_write format; using raw_syscalls/sys_enter for write")
 	}
 
 	// bpf2go generates program fields named in PascalCase from C function names.
@@ -159,25 +159,56 @@ func (l *Loader) attach() error {
 		}
 		l.links = append(l.links, lnk)
 	}
+	log.Printf("[BPF] attached=%d write=%s/%s", len(l.links), write.group, write.name)
 
 	return nil
 }
 
-// Read blocks until the next event is available and returns it.
-func (l *Loader) Read() (*model.DataEvent, error) {
-	record, err := l.reader.Read()
-	if err != nil {
-		if errors.Is(err, ringbuf.ErrClosed) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("reading ring buffer: %w", err)
-	}
+// EventRecord is owned by one consumer. Reuse it after processing Event;
+// neither Event nor its payload may be retained across ReadInto calls.
+type EventRecord struct {
+	raw   ringbuf.Record
+	Event model.DataEvent
+}
 
-	var event model.DataEvent
-	if err := binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &event); err != nil {
-		return nil, fmt.Errorf("parsing event: %w", err)
+func (l *Loader) ReadInto(rec *EventRecord) error {
+	if err := l.reader.ReadInto(&rec.raw); err != nil {
+		return fmt.Errorf("reading ring buffer: %w", err)
 	}
-	return &event, nil
+	return decodeEvent(&rec.Event, rec.raw.RawSample)
+}
+
+// Read returns an independently owned event.
+func (l *Loader) Read() (*model.DataEvent, error) {
+	var rec EventRecord
+	if err := l.ReadInto(&rec); err != nil {
+		return nil, err
+	}
+	return &rec.Event, nil
+}
+
+// data_event_t is packed (remote_ip starts at byte 39). Go's native
+// alignment differs. Decode scalars explicitly and bulk-copy the arrays.
+func decodeEvent(e *model.DataEvent, b []byte) error {
+	const header = 64
+	if len(b) != header+model.MaxMsgSize {
+		return fmt.Errorf("unexpected data_event_t size: %d", len(b))
+	}
+	e.TimestampNs = binary.LittleEndian.Uint64(b)
+	e.PID = binary.LittleEndian.Uint32(b[8:])
+	e.FD = binary.LittleEndian.Uint32(b[12:])
+	e.MsgSize = binary.LittleEndian.Uint32(b[16:])
+	e.Direction = b[20]
+	e.Protocol = model.Protocol(b[21])
+	e.MsgType = model.MsgType(b[22])
+	copy(e.Comm[:], b[23:39])
+	e.RemoteIP = binary.LittleEndian.Uint32(b[39:])
+	e.RemotePort = binary.LittleEndian.Uint16(b[43:])
+	copy(e.Pad_[:], b[45:47])
+	e.RemoteFamily = b[47]
+	copy(e.RemoteAddr[:], b[48:header])
+	copy(e.Msg[:], b[header:])
+	return nil
 }
 
 // EventsMap returns the shared ring buffer map so that SSLLoader can route
@@ -297,11 +328,16 @@ func (l *Loader) ReplaceEnabledProtocols(protocols []model.Protocol) error {
 	return replaceEnabledProtocols(l.objs.ProtocolEnableMask, protocols)
 }
 
-// Close releases all BPF resources.
-func (l *Loader) Close() {
+// StopReading unblocks the consumer without closing maps in use by probes.
+func (l *Loader) StopReading() {
 	if l.reader != nil {
 		l.reader.Close()
 	}
+}
+
+// Close releases all BPF resources.
+func (l *Loader) Close() {
+	l.StopReading()
 	for _, lnk := range l.links {
 		lnk.Close()
 	}

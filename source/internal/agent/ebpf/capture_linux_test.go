@@ -93,9 +93,10 @@ func TestLiveCapture(t *testing.T) {
 	_, err = io.ReadFull(server, make([]byte, len(request)))
 	must(err)
 	l.reader.SetDeadline(time.Now().Add(3 * time.Second))
+	var record EventRecord
 	for _, direction := range []uint8{0, 1} {
-		event, err := l.Read()
-		must(err)
+		must(l.ReadInto(&record))
+		event := &record.Event
 		if event.PID != pid || event.Protocol != model.ProtoHTTP || event.Direction != direction {
 			t.Fatalf("want HTTP direction %d for self, got pid=%d protocol=%v direction=%d",
 				direction, event.PID, event.Protocol, event.Direction)

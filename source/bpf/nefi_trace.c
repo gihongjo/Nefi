@@ -196,8 +196,11 @@ struct {
 	__type(value, u64);
 } protocol_enable_mask SEC(".maps");
 
+// Allowlist capacity is a ceiling, not the typical number of targets.
+// Keep the per-I/O argument maps below preallocated.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 131072);
 	__type(key, u32);  // host PID
 	__type(value, u8);
@@ -205,6 +208,7 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 131072);
 	__type(key, u64);  // current cgroup id
 	__type(value, u8);

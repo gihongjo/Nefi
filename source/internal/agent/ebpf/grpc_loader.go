@@ -88,7 +88,7 @@ func NewGRPCLoader(sharedEvents, sharedStats, allowedPids *ciliumebpf.Map) (*GRP
 	}
 
 	if err := loadGrpcTraceObjects(&l.objs, opts); err != nil {
-		return nil, fmt.Errorf("loading gRPC BPF objects: %w", err)
+		return nil, loadError("grpc", err)
 	}
 
 	return l, nil

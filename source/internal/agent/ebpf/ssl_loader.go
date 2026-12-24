@@ -109,7 +109,7 @@ func NewSSLLoader(sharedEvents, sharedStats, sharedConnInfo *ciliumebpf.Map) (*S
 	}
 
 	if err := loadSslTraceObjects(&l.objs, opts); err != nil {
-		return nil, fmt.Errorf("loading SSL BPF objects: %w", err)
+		return nil, loadError("ssl", err)
 	}
 
 	return l, nil

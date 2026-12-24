@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strconv"
 
@@ -21,6 +22,7 @@ func forkKernelTypes() (*btf.Spec, error) {
 		var event *btf.Struct
 		err = spec.TypeByName(forkType, &event)
 		if err == nil {
+			log.Print("[BPF] fork CO-RE source=kernel-btf")
 			return spec, nil
 		}
 	}
@@ -32,7 +34,11 @@ func forkKernelTypes() (*btf.Spec, error) {
 	if readErr != nil {
 		return nil, fmt.Errorf("sched_process_fork: %v; reading tracefs format: %w", err, readErr)
 	}
-	return forkTypesFromFormat(format)
+	spec, err = forkTypesFromFormat(format)
+	if err == nil {
+		log.Print("[BPF] fork CO-RE source=tracefs")
+	}
+	return spec, err
 }
 
 var forkPIDField = regexp.MustCompile(`(?m)^[ \t]*field:(?:pid_t|int)\s+(parent_pid|child_pid);\s*offset:\s*(\d+);\s*size:\s*4;\s*signed:\s*1;`)

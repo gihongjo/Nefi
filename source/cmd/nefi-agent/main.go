@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/ringbuf"
 
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
@@ -386,6 +387,17 @@ func main() {
 
 	pidFilter := newPIDFilter(resolver, targetPolicy)
 
+	// Establish the stream while loading BPF, before the first burst of data.
+	var sender *agentgrpc.Sender
+	if cfg.serverAddr != "" {
+		sender = agentgrpc.New(cfg.serverAddr, os.Getenv("NODE_NAME"), agentgrpc.Options{
+			Metrics:   metrics,
+			QueueSize: cfg.senderQueueSize,
+		})
+		defer sender.Close()
+		fmt.Printf("[+] gRPC sender active → %s\n", cfg.serverAddr)
+	}
+
 	loader, err := agentebpf.New()
 	if err != nil {
 		log.Fatalf("Failed to start BPF: %v", err)
@@ -400,6 +412,14 @@ func main() {
 	fmt.Printf("[+] BPF protocol filter: %s\n", protocolNames(enabledMainBPFProtocols(cfg)))
 	selfPID := uint32(os.Getpid())
 	fmt.Printf("[*] PID=%d\n", selfPID)
+
+	// Drain before enabling targets: socket seeding and optional loaders can
+	// take longer than it takes the kernel to fill the shared ring.
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		readEvents(cfg, loader, sender, resolver, targetPolicy, metrics)
+	}()
 
 	if snapshot, err := syncAllowedTargets(loader, pidFilter, selfPID); err != nil {
 		log.Printf("[WARN] initial allowed target sync failed: %v", err)
@@ -481,17 +501,9 @@ func main() {
 		fmt.Println("[+] Go gRPC uprobes disabled")
 	}
 
-	// nefi-server gRPC sender
-	var sender *agentgrpc.Sender
-	nodeName := os.Getenv("NODE_NAME")
-	if cfg.serverAddr != "" {
-		sender = agentgrpc.New(cfg.serverAddr, nodeName, agentgrpc.Options{
-			Metrics:   metrics,
-			QueueSize: cfg.senderQueueSize,
-		})
-		defer sender.Close()
-		fmt.Printf("[+] gRPC sender active → %s\n", cfg.serverAddr)
-	}
+	// All CO-RE relocations are complete. Do not retain vmlinux for the
+	// lifetime of the agent. A later load can repopulate the cache.
+	btf.FlushKernelSpec()
 	if sender != nil {
 		go runTelemetry(sender, metrics, resolver, loader, grpcLoader, telemetryInterval)
 		go runConnScanner(sender, resolver, pidFilter, selfPID, cfg.connScanInterval)
@@ -501,12 +513,6 @@ func main() {
 
 	fmt.Println("[*] Tracing socket I/O... Press Ctrl+C to stop.")
 	fmt.Println()
-
-	var semanticParser *semanticEnricher
-	filteredSemanticCandidates := make(map[model.Protocol]uint64)
-	if sender != nil {
-		semanticParser = newSemanticEnricher()
-	}
 
 	// grpcStreamCache 만료 항목 정리 — 30초마다
 	go func() {
@@ -519,15 +525,25 @@ func main() {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sig
-		fmt.Println("\n[*] Shutting down...")
-		loader.Close()
-	}()
+	<-sig
+	fmt.Println("\n[*] Shutting down...")
+	loader.StopReading()
+	<-readerDone
+	fmt.Println("[*] Done.")
+}
 
+func readEvents(cfg agentConfig, loader *agentebpf.Loader, sender *agentgrpc.Sender,
+	resolver *agentk8s.Resolver, targetPolicy *agentpolicy.Policy, metrics *agentmetrics.Counters) {
+	selfPID := uint32(os.Getpid())
+	var semanticParser *semanticEnricher
+	filteredSemanticCandidates := make(map[model.Protocol]uint64)
+	if sender != nil {
+		semanticParser = newSemanticEnricher()
+	}
+	var record agentebpf.EventRecord
+	event := &record.Event
 	for {
-		event, err := loader.Read()
-		if err != nil {
+		if err := loader.ReadInto(&record); err != nil {
 			if errors.Is(err, ringbuf.ErrClosed) {
 				break
 			}
@@ -546,9 +562,27 @@ func main() {
 			continue
 		}
 
-		// accept4(fd, NULL, ...) 등으로 remote endpoint가 비어 있는 서버 측 이벤트 복원.
-		// ProtoGRPCHeader는 fd = stream_id이므로 스킵.
-		if event.Protocol != model.ProtoGRPCHeader && event.RemoteAddressString() == "" && event.FD != 0 {
+		// local pod 해석 및 target policy 적용
+		pod := resolver.Resolve(event.PID)
+		if pod == nil {
+			metrics.IncEventsFiltered()
+			continue
+		}
+		comm := event.CommString()
+		decision := targetPolicy.Evaluate(
+			&agentpolicy.PodInfo{Namespace: pod.Namespace, PodName: pod.PodName},
+			agentpolicy.ProcessInfo{Comm: comm},
+		)
+		if !decision.Allowed {
+			metrics.IncEventsFiltered()
+			continue
+		}
+		namespace, podName := pod.Namespace, pod.PodName
+
+		// Only consult /proc for allowed events missing a socket endpoint.
+		// gRPC header FDs are stream IDs.
+		remoteAddr := event.RemoteAddressString()
+		if event.Protocol != model.ProtoGRPCHeader && remoteAddr == "" && event.FD != 0 {
 			if endpoint, ok := agentebpf.FDRemoteEndpoint(event.PID, event.FD); ok {
 				event.RemoteIP = endpoint.RemoteIP
 				event.RemoteFamily = endpoint.RemoteFamily
@@ -556,53 +590,24 @@ func main() {
 				if event.RemotePort == 0 {
 					event.RemotePort = endpoint.RemotePort
 				}
+				remoteAddr = event.RemoteAddressString()
 			}
 		}
-
-		// local pod 해석 및 target policy 적용
-		podLabel := event.CommString()
-		namespace, podName := "", ""
-		pod := resolver.Resolve(event.PID)
-		if pod == nil {
-			metrics.IncEventsFiltered()
-			continue
-		}
-		decision := targetPolicy.Evaluate(
-			&agentpolicy.PodInfo{Namespace: pod.Namespace, PodName: pod.PodName},
-			agentpolicy.ProcessInfo{Comm: event.CommString()},
-		)
-		if !decision.Allowed {
-			metrics.IncEventsFiltered()
-			continue
-		}
-		namespace = pod.Namespace
-		podName = pod.PodName
-		podLabel = namespace + "/" + podName + " | " + event.CommString()
-
-		// remote pod/service 해석
-		remoteAddr := event.RemoteAddressString()
-		remoteLabel := remoteAddr
 		remoteNs, remotePodName, remoteKind := "", "", ""
 		if resolver != nil && remoteAddr != "" {
 			if rp := resolver.ResolveAddress(remoteAddr); rp != nil {
 				remoteNs = rp.Namespace
 				remotePodName = rp.PodName
 				remoteKind = model.EndpointKindWorkload
-				remoteLabel = remoteNs + "/" + remotePodName
 			} else if svc := resolver.ResolveServiceAddress(remoteAddr); svc != nil {
 				remoteNs = svc.Namespace
 				remotePodName = svc.Name
 				remoteKind = model.EndpointKindService
-				remoteLabel = remoteNs + "/" + remotePodName
 			} else if node := resolver.ResolveNodeAddress(remoteAddr); node != nil {
 				remoteNs = model.NodeEndpointNamespace
 				remotePodName = node.Name
 				remoteKind = model.EndpointKindNode
-				remoteLabel = model.NodeEndpointNamespace + "/" + node.Name
 			}
-		}
-		if event.RemotePort != 0 && remoteLabel != "" {
-			remoteLabel = fmt.Sprintf("%s:%d", remoteLabel, event.RemotePort)
 		}
 
 		// ProtoHTTP2: stream_id 목록을 추출해 (pid, stream_id) → remote 캐시 저장.
@@ -619,15 +624,9 @@ func main() {
 			applyGRPCRemote := func(rIP uint32, rAddr, rNs, rPod, rKind string) {
 				event.RemoteIP = rIP
 				event.SetRemoteAddress(rAddr)
-				remoteAddr = event.RemoteAddressString()
 				remoteNs = rNs
 				remotePodName = rPod
 				remoteKind = rKind
-				if rNs != "" || rPod != "" {
-					remoteLabel = rNs + "/" + rPod
-				} else {
-					remoteLabel = remoteAddr
-				}
 			}
 			if rIP, rAddr, rNs, rPod, rKind, ok := getGRPCStream(event.PID, event.FD); ok {
 				applyGRPCRemote(rIP, rAddr, rNs, rPod, rKind)
@@ -652,6 +651,14 @@ func main() {
 			continue
 		}
 
+		podLabel := namespace + "/" + podName + " | " + comm
+		remoteLabel := remoteAddr
+		if remoteKind != "" {
+			remoteLabel = remoteNs + "/" + remotePodName
+		}
+		if event.RemotePort != 0 && remoteLabel != "" {
+			remoteLabel = fmt.Sprintf("%s:%d", remoteLabel, event.RemotePort)
+		}
 		dir := event.DirectionString()
 		proto := event.Protocol.String()
 		msgType := event.MsgType.String()
@@ -677,7 +684,6 @@ func main() {
 		}
 	}
 
-	fmt.Println("[*] Done.")
 }
 
 func recordFilteredSemanticCandidate(counts map[model.Protocol]uint64, event *model.DataEvent) {
