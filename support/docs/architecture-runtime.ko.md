@@ -486,6 +486,8 @@ bucket이 최대 300개여도 endpoint/edge cardinality와 구독자 수에 따�
 ### 메모리와 자체 진단
 
 PID/cgroup 허용 목록은 최대 항목 수를 유지하되 항목별 메모리를 필요할 때 할당한다.
+`/proc` 소켓 주소 보정은 PID별 TCP 스냅샷 하나를 2초간 재사용한다.
+캐시가 있을 때만 2초마다 만료 항목을 정리하므로 종료된 PID도 다시 조회할 필요 없이 제거된다.
 I/O마다 갱신되는 인자 map은 선할당을 유지한다. 소비자는 4160바이트 packed 레코드와
 디코딩된 이벤트를 재사용한다. 다음 읽기 이후에도 보관하는 데이터는 복사해야 한다.
 디코더 비교: `go test -bench BenchmarkEventDecode -benchmem ./source/internal/agent/ebpf`.

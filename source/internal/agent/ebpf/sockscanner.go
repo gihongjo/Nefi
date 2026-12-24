@@ -17,16 +17,57 @@ import (
 	"github.com/gihongjo/nefi/internal/model"
 )
 
-// inodeCacheEntry는 /proc/<pid>/net/tcp 파싱 결과를 캐시한다.
+const inodeCacheTTL = 2 * time.Second
+
 type inodeCacheEntry struct {
-	m         map[uint64]connInfoT
+	m         map[uint64]tcpConnInfo
 	expiresAt time.Time
 }
 
-var (
-	inodeCacheMu  sync.Mutex
-	inodeCacheMap = make(map[uint32]inodeCacheEntry)
-)
+type inodeCache struct {
+	mu    sync.Mutex
+	byPID map[uint32]inodeCacheEntry
+}
+
+var socketCache inodeCache
+
+func (c *inodeCache) lookup(pid uint32) map[uint64]tcpConnInfo {
+	c.mu.Lock()
+	entry, ok := c.byPID[pid]
+	c.mu.Unlock()
+	if ok && time.Now().Before(entry.expiresAt) {
+		return entry.m
+	}
+
+	// Keep the parsed snapshot itself. It is immutable after publication.
+	m := buildTCPConnMap(pid)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byPID == nil {
+		c.byPID = make(map[uint32]inodeCacheEntry)
+		time.AfterFunc(inodeCacheTTL, c.expire)
+	}
+	c.byPID[pid] = inodeCacheEntry{m, time.Now().Add(inodeCacheTTL)}
+	return m
+}
+
+// A short-lived process may never be looked up again. Use one sweep per
+// cache, not one timer per PID, and stop scheduling when idle.
+func (c *inodeCache) expire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	for pid, entry := range c.byPID {
+		if !now.Before(entry.expiresAt) {
+			delete(c.byPID, pid)
+		}
+	}
+	if len(c.byPID) == 0 {
+		c.byPID = nil
+		return
+	}
+	time.AfterFunc(inodeCacheTTL, c.expire)
+}
 
 // RemoteEndpoint is a dual-stack endpoint recovered from /proc socket state.
 type RemoteEndpoint struct {
@@ -45,6 +86,10 @@ func (e RemoteEndpoint) AddressString() string {
 // BPF가 remote endpoint를 비워 둔 문제를 /proc를 통해 보완한다.
 // /proc/<pid>/net/tcp 및 tcp6 파싱 결과는 pid별로 2초 캐시한다.
 func FDRemoteEndpoint(pid, fd uint32) (RemoteEndpoint, bool) {
+	return socketCache.remoteEndpoint(pid, fd)
+}
+
+func (c *inodeCache) remoteEndpoint(pid, fd uint32) (RemoteEndpoint, bool) {
 	// fd → socket inode
 	fdPath := fmt.Sprintf("/proc/%d/fd/%d", pid, fd)
 	target, err := os.Readlink(fdPath)
@@ -57,20 +102,7 @@ func FDRemoteEndpoint(pid, fd uint32) (RemoteEndpoint, bool) {
 		return RemoteEndpoint{}, false
 	}
 
-	// pid별 inode→connInfo 맵을 2초 캐시
-	inodeCacheMu.Lock()
-	entry := inodeCacheMap[pid]
-	if time.Now().After(entry.expiresAt) {
-		entry = inodeCacheEntry{
-			m:         buildInodeMap(pid),
-			expiresAt: time.Now().Add(2 * time.Second),
-		}
-		inodeCacheMap[pid] = entry
-	}
-	m := entry.m
-	inodeCacheMu.Unlock()
-
-	if ci, ok := m[inode]; ok && ci.AddressString() != "" {
+	if ci, ok := c.lookup(pid)[inode]; ok && ci.RemoteAddressString() != "" {
 		return RemoteEndpoint{
 			RemoteIP:     ci.RemoteIP,
 			RemotePort:   ci.RemotePort,
@@ -98,10 +130,6 @@ type connInfoT struct {
 	RemoteFamily uint8
 	RemoteAddr   [16]byte
 	Pad          uint8
-}
-
-func (c connInfoT) AddressString() string {
-	return model.AddressFromBytes(c.RemoteFamily, c.RemoteAddr, c.RemoteIP)
 }
 
 // ConnSnapshot is a userspace view of an established TCP socket.
@@ -309,26 +337,12 @@ func (c tcpConnInfo) RemoteAddressString() string {
 	return model.AddressFromBytes(c.RemoteFamily, c.RemoteAddr, c.RemoteIP)
 }
 
-// buildInodeMap은 /proc/<pid>/net/tcp{,6} 를 파싱해 inode → connInfoT 매핑을 반환한다.
+// buildTCPConnMap은 /proc/<pid>/net/tcp{,6} 를 파싱해 inode → tcpConnInfo 매핑을 반환한다.
 //
 // /proc/net/tcp IP 바이트 오더 주의:
 //
 //	IP  — __be32를 LE u32로 출력 → host byte order로 변환하려면 byteswap 필요
 //	Port — 커널이 ntohs() 후 출력 → 이미 host byte order, swap 불필요
-func buildInodeMap(pid uint32) map[uint64]connInfoT {
-	full := buildTCPConnMap(pid)
-	m := make(map[uint64]connInfoT, len(full))
-	for inode, ci := range full {
-		m[inode] = connInfoT{
-			RemoteIP:     ci.RemoteIP,
-			RemotePort:   ci.RemotePort,
-			RemoteFamily: ci.RemoteFamily,
-			RemoteAddr:   ci.RemoteAddr,
-		}
-	}
-	return m
-}
-
 func buildTCPConnMap(pid uint32) map[uint64]tcpConnInfo {
 	m := make(map[uint64]tcpConnInfo)
 	readTCPConnFile(m, fmt.Sprintf("/proc/%d/net/tcp", pid), false)
