@@ -82,6 +82,10 @@ func fastHTTP1(data []byte, method string) *Result {
 			if params {
 				contentType = bytes.TrimSpace(contentType)
 			}
+			if len(contentType) == 0 {
+				// A subsequent field must not replace an empty first value.
+				return nil
+			}
 		case bytes.EqualFold(key, []byte("Host")):
 			if host {
 				return nil

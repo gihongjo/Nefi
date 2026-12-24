@@ -11,6 +11,8 @@ func TestHTTP1MatchesStandardParserAcrossCaptureBoundaries(t *testing.T) {
 		"POST /api HTTP/1.0\r\nContent-Length: 4\r\nContent-Type: application/json\r\n\r\ndata",
 		"GET /a%20b?c=d HTTP/1.1\r\nHost: example.org\r\n\r\n",
 		"GET /a HTTP/1.1\r\nHost: a\r\nHost: b\r\nContent-Type: text/plain\r\n\r\n",
+		"GET /a HTTP/1.1\r\nContent-Type:\r\nContent-Type: text/plain\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Type: ; empty\r\nContent-Type: text/plain\r\n\r\n",
 		"GET /a HTTP/1.1\r\nContent-Type: text/plain\r\n ; charset=utf-8\r\n\r\n",
 		"HTTP/1.1 204 No Content\r\nContent-Type: text/plain\r\n\r\n",
 		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
