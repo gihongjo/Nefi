@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync/atomic"
 
 	ciliumebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
@@ -53,6 +54,7 @@ type Loader struct {
 	links       []io.Closer
 	reader      *ringbuf.Reader
 	unavailable []string
+	peak        atomic.Uint64
 }
 
 // UnavailableGroups is fixed before capture starts.
@@ -115,7 +117,35 @@ func (l *Loader) ReadInto(rec *EventRecord) error {
 	if err := l.reader.ReadInto(&rec.raw); err != nil {
 		return fmt.Errorf("reading ring buffer: %w", err)
 	}
-	return decodeEvent(&rec.Event, rec.raw.RawSample)
+	if err := decodeEvent(&rec.Event, rec.raw.RawSample); err != nil {
+		return err
+	}
+	l.observeBacklog(&rec.raw, &rec.Event)
+	return nil
+}
+
+// Remaining is already sampled by ReadInto, before advancing the consumer.
+// Include the current record, the 8-byte kernel header and alignment. Only
+// the single reader increases this value; telemetry can only reset it.
+func (l *Loader) observeBacklog(rec *ringbuf.Record, event *model.DataEvent) {
+	used := uint32(rec.Remaining + 8 + (len(rec.RawSample)+7)&^7)
+	if used > uint32(l.peak.Load()>>32) {
+		// Publish one consistent sample, not a pointer to the reused event.
+		l.peak.Store(uint64(used)<<32 | uint64(event.Protocol)<<24 | uint64(min(event.MsgSize, model.MaxMsgSize)))
+	}
+}
+
+// RingPeak describes the head record when the reader saw its largest backlog,
+// not the event that failed reservation (which never reached the reader).
+type RingPeak struct {
+	Bytes            uint32
+	HeadProtocol     model.Protocol
+	HeadCaptureBytes uint32
+}
+
+func (l *Loader) TakeRingPeak() RingPeak {
+	v := l.peak.Swap(0)
+	return RingPeak{Bytes: uint32(v >> 32), HeadProtocol: model.Protocol(v >> 24), HeadCaptureBytes: uint32(v & 0xffffff)}
 }
 
 // Read returns an independently owned event.

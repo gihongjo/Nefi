@@ -5,8 +5,39 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/cilium/ebpf/ringbuf"
 	"github.com/gihongjo/nefi/internal/model"
 )
+
+func TestRingPeakIncludesCurrentRecordAndResets(t *testing.T) {
+	var l Loader
+	rec := ringbuf.Record{RawSample: make([]byte, 4160), Remaining: 1005 * 4168}
+	e := model.DataEvent{Protocol: model.ProtoHTTP, MsgSize: 100}
+	l.observeBacklog(&rec, &e)
+	e.Protocol = model.ProtoDNS
+	rec.Remaining = 0
+	l.observeBacklog(&rec, &e)
+	if got := l.TakeRingPeak(); got.Bytes != 4193008 || got.HeadProtocol != model.ProtoHTTP || got.HeadCaptureBytes != 100 {
+		t.Fatalf("peak=%+v", got)
+	}
+	if got := l.TakeRingPeak().Bytes; got != 0 {
+		t.Fatalf("idle window peak=%d", got)
+	}
+	rec.RawSample = rec.RawSample[:65]
+	l.observeBacklog(&rec, &e)
+	if got := l.TakeRingPeak().Bytes; got != 80 {
+		t.Fatalf("unaligned peak=%d", got)
+	}
+}
+
+func BenchmarkRingPeak(b *testing.B) {
+	var l Loader
+	rec := ringbuf.Record{RawSample: make([]byte, 4160)}
+	var e model.DataEvent
+	for b.Loop() {
+		l.observeBacklog(&rec, &e)
+	}
+}
 
 func TestDecodePackedEvent(t *testing.T) {
 	var got, want model.DataEvent

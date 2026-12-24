@@ -7,6 +7,16 @@ import (
 	"github.com/gihongjo/nefi/internal/semantic/httpparse"
 )
 
+func BenchmarkCaptureRequest(b *testing.B) {
+	payload := []byte("GET /10000000 HTTP/1.1\r\nHost: fixture\r\nX: " + strings.Repeat("x", 54) + "\r\n\r\n")
+	b.ReportAllocs()
+	for b.Loop() {
+		if r := httpparse.Parse(payload); r == nil || r.Method != "GET" || r.Path != "/10000000" {
+			b.Fatal("incorrect request")
+		}
+	}
+}
+
 func TestParseRequest(t *testing.T) {
 	payload := []byte("GET /api/users?page=1 HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/json; charset=utf-8\r\n\r\n")
 	r := httpparse.Parse(payload)

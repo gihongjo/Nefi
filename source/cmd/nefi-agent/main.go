@@ -747,8 +747,12 @@ func runTelemetry(sender *agentgrpc.Sender, counters *agentmetrics.Counters, res
 		interval = telemetryInterval
 	}
 
+	var losses lossMonitor
 	send := func() {
 		status := buildAgentTelemetry(counters, resolver, loader, grpcLoader)
+		if status.BpfStatsLastError == "" && loader != nil {
+			losses.sample(status, loader.TakeRingPeak())
+		}
 		status.UnavailableCaptureGroups = unavailable
 		sender.SendTelemetry(status)
 	}

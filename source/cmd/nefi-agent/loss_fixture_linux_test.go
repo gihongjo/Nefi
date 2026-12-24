@@ -1,0 +1,250 @@
+//go:build nefi_diagnostic
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+	"time"
+
+	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
+	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+)
+
+const (
+	controlAddress = "127.0.0.1:18081"
+	sinkAddress    = "127.0.0.1:18082"
+	receiptAddress = "127.0.0.1:18083"
+)
+
+type lossCase struct {
+	Stage                              string
+	Events, Millis, Size               int
+	Reconnect, Missing, Light, Offline bool
+	Boundary                           bool
+	Children                           int
+	PauseMS                            int
+}
+
+func requireOK(t *testing.T, err error) {
+	if err != nil {
+		t.Helper()
+		t.Fatal(err)
+	}
+}
+
+// The generator and sink run as distinct processes in a different CPU cgroup
+// from the agent. Only the generator is allowlisted. No external listeners.
+func TestLossSource(t *testing.T) {
+	if os.Getenv("NEFI_LOSS_ROLE") != "fixture" {
+		t.Skip()
+	}
+	listener, err := net.Listen("tcp4", controlAddress)
+	requireOK(t, err)
+	defer listener.Close()
+	control, err := listener.Accept()
+	requireOK(t, err)
+	defer control.Close()
+	out, in := json.NewEncoder(control), json.NewDecoder(control)
+	requireOK(t, out.Encode(os.Getpid()))
+	for {
+		var c lossCase
+		if err := in.Decode(&c); err == io.EOF {
+			return
+		} else {
+			requireOK(t, err)
+		}
+		if c.Children > 0 {
+			requireOK(t, out.Encode(childTraffic(t, c, out, in)))
+		} else {
+			requireOK(t, out.Encode(generateTraffic(t, c, 0)))
+		}
+	}
+}
+
+// Each child has a separate PID, TCP connection and disjoint sequence range.
+// Start the clock only when the agent has registered every child PID.
+func childTraffic(t *testing.T, c lossCase, out *json.Encoder, in *json.Decoder) int64 {
+	if c.Children > 16 || c.Events%(2*c.Children) != 0 {
+		t.Fatal("invalid child count")
+	}
+	count := c.Children
+	c.Events /= count
+	c.Children = 0
+	b, err := json.Marshal(c)
+	requireOK(t, err)
+	var cmds []*exec.Cmd
+	var pids []uint32
+	var gates []io.WriteCloser
+	for i := range count {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestLossChild$", "-test.timeout=20s")
+		cmd.Env = append(os.Environ(), "NEFI_CHILD_CASE="+string(b), "NEFI_CHILD_INDEX="+strconv.Itoa(i))
+		gate, err := cmd.StdinPipe()
+		requireOK(t, err)
+		requireOK(t, cmd.Start())
+		defer cmd.Process.Kill()
+		cmds = append(cmds, cmd)
+		pids = append(pids, uint32(cmd.Process.Pid))
+		gates = append(gates, gate)
+	}
+	requireOK(t, out.Encode(pids))
+	var ready bool
+	requireOK(t, in.Decode(&ready))
+	if !ready {
+		t.Fatal("children not registered")
+	}
+	start := time.Now()
+	for _, gate := range gates {
+		_, err := gate.Write([]byte{1})
+		requireOK(t, err)
+		gate.Close()
+	}
+	for _, cmd := range cmds {
+		requireOK(t, cmd.Wait())
+	}
+	return time.Since(start).Microseconds()
+}
+
+func TestLossChild(t *testing.T) {
+	if os.Getenv("NEFI_LOSS_ROLE") != "fixture" || os.Getenv("NEFI_CHILD_CASE") == "" {
+		t.Skip()
+	}
+	var c lossCase
+	requireOK(t, json.Unmarshal([]byte(os.Getenv("NEFI_CHILD_CASE")), &c))
+	index, err := strconv.Atoi(os.Getenv("NEFI_CHILD_INDEX"))
+	requireOK(t, err)
+	var gate [1]byte
+	_, err = io.ReadFull(os.Stdin, gate[:])
+	requireOK(t, err)
+	generateTraffic(t, c, index*c.Events/2)
+}
+
+func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
+	if c.Size < 50 || c.Size > 4096 || c.Events < 2 || c.Events%2 != 0 || c.Events > 3000000 || c.Millis < 1 || c.Millis > 60000 {
+		t.Fatal("invalid load profile")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	requireOK(t, err)
+	defer listener.Close()
+	open := func() (net.Conn, net.Conn) {
+		tx, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+		requireOK(t, err)
+		rx, err := listener.Accept()
+		requireOK(t, err)
+		return tx, rx
+	}
+	tx, rx := open()
+	defer func() { tx.Close(); rx.Close() }()
+	// Keep the byte after the I/O resident for the throughput control. A
+	// separate boundary test checks whether capture depends on this byte.
+	var buf, dst []byte
+	if c.Boundary {
+		// The last byte of the synthetic I/O is the last readable byte.
+		// Neither the generator nor the client reads beyond the slice.
+		page := os.Getpagesize()
+		area, err := unix.Mmap(-1, 0, 4*page, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+		requireOK(t, err)
+		defer unix.Munmap(area)
+		requireOK(t, unix.Mprotect(area[page:2*page], unix.PROT_NONE))
+		requireOK(t, unix.Mprotect(area[3*page:], unix.PROT_NONE))
+		buf, dst = area[page-c.Size:page:page], area[3*page-c.Size:3*page:3*page]
+	} else {
+		buf, dst = make([]byte, c.Size+1), make([]byte, c.Size+1)
+		buf[c.Size], dst[c.Size] = 1, 1
+		buf, dst = buf[:c.Size], dst[:c.Size]
+	}
+	for i := range buf {
+		buf[i] = 'x'
+	}
+	copy(buf, "GET /00000000 HTTP/1.1\r\nHost: fixture\r\nX: ")
+	copy(buf[len(buf)-4:], "\r\n\r\n")
+	pairs := c.Events / 2
+	window := time.Duration(c.Millis) * time.Millisecond
+	start := time.Now()
+	for i := range pairs {
+		// Absolute deadlines avoid accumulating a timer tick per request.
+		if delay := time.Until(start.Add(window * time.Duration(i) / time.Duration(pairs))); delay > 0 {
+			time.Sleep(delay)
+		}
+		if c.Reconnect && i > 0 {
+			tx.Close()
+			rx.Close()
+			tx, rx = open()
+		}
+		n := strconv.AppendInt(buf[5:5], int64(10000000+offset+i), 10)
+		if len(n) != 8 {
+			t.Fatal("sequence out of range")
+		}
+		if n, err := tx.Write(buf); err != nil || n != len(buf) {
+			t.Fatalf("short write n=%d err=%v", n, err)
+		}
+		// A split read would invalidate the two-syscall denominator.
+		if n, err := rx.Read(dst); err != nil || n != len(buf) {
+			t.Fatalf("short read n=%d err=%v", n, err)
+		}
+	}
+	return time.Since(start).Microseconds()
+}
+
+// Compare ordered event identifiers, not just message counts. Never log payloads.
+type receipt struct{ Count, Order uint64 }
+
+func (r *receipt) add(timestamp uint64, direction uint32) {
+	r.Count++
+	r.Order = (r.Order ^ timestamp ^ (uint64(direction) << 63)) * 1099511628211
+}
+
+type diagnosticSink struct {
+	nefiv1.UnimplementedNefiCollectorServer
+	done chan receipt
+}
+
+func (s *diagnosticSink) SendEvents(stream nefiv1.NefiCollector_SendEventsServer) error {
+	var got receipt
+	for {
+		ev, err := stream.Recv()
+		if err == io.EOF {
+			s.done <- got
+			return stream.SendAndClose(&nefiv1.CollectSummary{})
+		}
+		if err != nil {
+			return err
+		}
+		if ev.Namespace != "fixture" || ev.PodName != "generator" || ev.HttpMethod != "GET" {
+			return fmt.Errorf("unexpected synthetic event metadata")
+		}
+		got.add(ev.TimestampNs, ev.Direction)
+	}
+}
+
+func TestLossSink(t *testing.T) {
+	if os.Getenv("NEFI_LOSS_ROLE") != "fixture" {
+		t.Skip()
+	}
+	receipts, err := net.Listen("tcp4", receiptAddress)
+	requireOK(t, err)
+	defer receipts.Close()
+	sink := &diagnosticSink{done: make(chan receipt, 1)}
+	for {
+		control, err := receipts.Accept()
+		requireOK(t, err)
+		// Offline trials intentionally start the collector only after capture.
+		listener, err := net.Listen("tcp4", sinkAddress)
+		requireOK(t, err)
+		server := grpc.NewServer()
+		nefiv1.RegisterNefiCollectorServer(server, sink)
+		go server.Serve(listener)
+		requireOK(t, json.NewEncoder(control).Encode(true))
+		got := <-sink.done
+		server.GracefulStop()
+		requireOK(t, json.NewEncoder(control).Encode(got))
+		control.Close()
+	}
+}

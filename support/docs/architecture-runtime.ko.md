@@ -489,6 +489,8 @@ PID/cgroup 갱신 10초, gRPC scanner 5초, TCP scanner 30초, telemetry 10초�
 4MiB는 프레임 길이와 블록 여유분을 포함한 추가 버퍼 용량이다. 프로세스 종료 시 사라지며,
 이미 전송을 시도한 메시지는 중복 방지를 위해 재전송하지 않는다. 영구 저장이나 exactly-once 처리는 없다.
 `events_sent`도 server가 영구 저장했다는 per-event ACK가 아니다.
+새 링 예약 실패는 `[capture-loss]` 로그에서 확인한다. [손실 재현과 계측 해석](capture-loss-diagnosis.ko.md)에
+테스트 전용 부하 생성기, 단계별 비교, 운영 로그의 범위를 정리했다.
 bucket이 최대 300개여도 endpoint/edge cardinality와 구독자 수에 따라 메모리는 달라진다.
 
 ### 메모리와 자체 진단

@@ -197,6 +197,7 @@ func liveBurst(t *testing.T, l *Loader, client, server net.Conn, request []byte)
 		if err != nil {
 			t.Fatal(err)
 		}
+		l.TakeRingPeak()
 		deadline := time.Now().Add(10 * time.Second)
 		l.reader.SetDeadline(deadline)
 		if err := client.SetWriteDeadline(deadline); err != nil {
@@ -254,6 +255,10 @@ func liveBurst(t *testing.T, l *Loader, client, server net.Conn, request []byte)
 		if tc.paused {
 			if submitted == 0 || failed == 0 {
 				t.Fatal("expected a full ring with both submitted and failed events")
+			}
+			peak := l.TakeRingPeak()
+			if peak.Bytes != uint32(submitted)*4168 || peak.HeadProtocol != model.ProtoHTTP || int(peak.HeadCaptureBytes) != len(request) {
+				t.Fatalf("unexpected full-ring peak: %+v", peak)
 			}
 			pausedCapacity = submitted
 		} else if submitted <= pausedCapacity {

@@ -1,0 +1,346 @@
+//go:build nefi_diagnostic
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/bits"
+	"net"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"testing"
+	"time"
+
+	"github.com/cilium/ebpf/btf"
+	"github.com/cilium/ebpf/ringbuf"
+	agentebpf "github.com/gihongjo/nefi/internal/agent/ebpf"
+	agentgrpc "github.com/gihongjo/nefi/internal/agent/grpc"
+	agentk8s "github.com/gihongjo/nefi/internal/agent/k8s"
+	agentmetrics "github.com/gihongjo/nefi/internal/agent/metrics"
+	agentpolicy "github.com/gihongjo/nefi/internal/agent/policy"
+	"github.com/gihongjo/nefi/internal/model"
+	"golang.org/x/sys/unix"
+)
+
+type latency struct {
+	Count, TotalNS, MaxNS uint64
+	buckets               [65]uint64
+	P99UpperNS            uint64
+}
+
+func (l *latency) observe(ns uint64) {
+	l.Count++
+	l.TotalNS += ns
+	l.MaxNS = max(l.MaxNS, ns)
+	l.buckets[bits.Len64(ns)]++
+}
+
+func (l *latency) finish() {
+	var count uint64
+	for i, n := range l.buckets {
+		count += n
+		if count*100 >= 99*l.Count {
+			l.P99UpperNS = (1 << i) - 1
+			return
+		}
+	}
+}
+
+type lossReport struct {
+	lossCase
+	InvalidSequence                                                        uint64
+	PausedUS                                                               int64
+	GenerationUS, CaptureUS                                                int64
+	CPUUS, ThrottledUS, Throttles, GCPauseNS, GCs                          uint64
+	Submitted, Failed, Read, Filtered, Sent, Dropped, Received, MaxPending uint64
+	PeakBytes                                                              int
+	Wait, Policy, Proc, Semantic, Enqueue                                  latency
+}
+
+func fixtureDial(t *testing.T, address string) net.Conn {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp4", address, time.Second)
+		if err == nil {
+			return conn
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestLossDiagnostic(t *testing.T) {
+	if os.Getenv("NEFI_LOSS_ROLE") != "agent" {
+		t.Skip()
+	}
+	var cases []lossCase
+	requireOK(t, json.Unmarshal([]byte(os.Getenv("NEFI_LOSS_CASES")), &cases))
+	if len(cases) == 0 {
+		t.Fatal("empty profile")
+	}
+	debug.SetMemoryLimit(256 << 20 * 70 / 100)
+	control := fixtureDial(t, controlAddress)
+	defer control.Close()
+	var pid uint32
+	requireOK(t, json.NewDecoder(control).Decode(&pid))
+	loader, err := agentebpf.New()
+	requireOK(t, err)
+	defer loader.Close()
+	btf.FlushKernelSpec()
+	requireOK(t, loader.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP}))
+	for _, c := range cases {
+		// Keep trials away from quota debt of the preceding trial.
+		time.Sleep(150 * time.Millisecond)
+		runLossCase(t, c, control, loader, pid)
+	}
+}
+
+func allowFixture(t *testing.T, loader *agentebpf.Loader, pids []uint32) {
+	// Never accept a host process merely because the generator supplied its PID.
+	for _, file := range []string{"exe", "ns/net"} {
+		self, err := os.Stat("/proc/self/" + file)
+		requireOK(t, err)
+		for _, pid := range pids {
+			other, err := os.Stat(fmt.Sprintf("/proc/%d/%s", pid, file))
+			requireOK(t, err)
+			if pid <= 1 || pid == uint32(os.Getpid()) || !os.SameFile(self, other) {
+				t.Fatal("unexpected source process")
+			}
+		}
+	}
+	requireOK(t, loader.ReplaceAllowedPIDs(pids))
+}
+
+func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.Loader, pid uint32) {
+	r := lossReport{lossCase: c}
+	reader := loader.DiagnosticReader()
+	pids := []uint32{pid}
+	if c.Children > 0 {
+		requireOK(t, loader.ReplaceAllowedPIDs(nil))
+		requireOK(t, control.SetDeadline(time.Now().Add(15*time.Second)))
+		requireOK(t, json.NewEncoder(control).Encode(c))
+		requireOK(t, json.NewDecoder(control).Decode(&pids))
+		if len(pids) != c.Children {
+			t.Fatal("missing fixture process")
+		}
+	}
+	allowFixture(t, loader, pids)
+	resolver := agentk8s.DiagnosticResolver(pids...)
+	policy := agentpolicy.New(agentpolicy.Config{})
+	parser := newSemanticEnricher()
+	counters := new(agentmetrics.Counters)
+	var sender *agentgrpc.Sender
+	var expected receipt
+	var sink net.Conn
+	startSink := func() {
+		sink = fixtureDial(t, receiptAddress)
+		requireOK(t, sink.SetDeadline(time.Now().Add(100*time.Second)))
+		var ready bool
+		requireOK(t, json.NewDecoder(sink).Decode(&ready))
+	}
+	if c.Stage == "full" {
+		if !c.Offline {
+			startSink()
+		}
+		sender = agentgrpc.New(sinkAddress, "fixture", agentgrpc.Options{Metrics: counters})
+	}
+	before, err := loader.BPFStats()
+	requireOK(t, err)
+	var mem0, mem1 runtime.MemStats
+	runtime.ReadMemStats(&mem0)
+	path := cpuStatPath()
+	cpu0 := readCPUStat(path)
+	deadline := time.Now().Add(time.Duration(c.Millis)*time.Millisecond + 20*time.Second)
+	requireOK(t, control.SetDeadline(deadline))
+	reader.SetDeadline(deadline)
+	start := time.Now()
+	if c.Children > 0 {
+		requireOK(t, json.NewEncoder(control).Encode(true))
+	} else {
+		requireOK(t, json.NewEncoder(control).Encode(c))
+	}
+	done := make(chan error, 1)
+	go func() {
+		var elapsed int64
+		err := json.NewDecoder(control).Decode(&elapsed)
+		r.GenerationUS = elapsed
+		flushErr := reader.Flush()
+		done <- errors.Join(err, flushErr)
+	}()
+	var raw ringbuf.Record
+	var record agentebpf.EventRecord
+	last := make([]uint64, len(pids))
+readLoop:
+	for {
+		if c.PauseMS > 0 && r.Read == 2000 {
+			// Controlled stall on an otherwise decode-only reader.
+			pause := time.Now()
+			time.Sleep(time.Duration(c.PauseMS) * time.Millisecond)
+			r.PausedUS = time.Since(pause).Microseconds()
+		}
+		err := reader.ReadInto(&raw)
+		if errors.Is(err, ringbuf.ErrFlushed) {
+			break
+		}
+		requireOK(t, err)
+		r.Read++
+		r.PeakBytes = max(r.PeakBytes, raw.Remaining+len(raw.RawSample)+8)
+		if c.Stage == "raw" {
+			continue
+		}
+		requireOK(t, agentebpf.DecodeDiagnosticRecord(&record, raw.RawSample))
+		e := &record.Event
+		if e.Protocol != model.ProtoHTTP || int(e.MsgSize) != c.Size || e.Direction > 1 {
+			t.Fatal("unexpected captured event")
+		}
+		var id uint64
+		for _, digit := range e.Msg[5:13] {
+			if digit < '0' || digit > '9' {
+				if c.Boundary && c.Stage == "decode" {
+					r.InvalidSequence++
+					continue readLoop
+				}
+				t.Fatal("invalid sequence")
+			}
+			id = id*10 + uint64(digit-'0')
+		}
+		seq := (id-10000000)*2 + uint64(e.Direction) + 1
+		if seq == 0 || seq > uint64(c.Events) {
+			t.Fatal("sequence outside test range")
+		}
+		source := (seq - 1) / (uint64(c.Events) / uint64(len(pids)))
+		if e.PID != pids[source] || seq <= last[source] {
+			t.Fatal("duplicate or out-of-order event")
+		}
+		last[source] = seq
+		var tick time.Time
+		if !c.Light {
+			var ts unix.Timespec
+			if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+				t.Fatal(err)
+			}
+			r.Wait.observe(uint64(ts.Nano()) - e.TimestampNs)
+			tick = time.Now()
+		}
+		if c.Stage == "decode" {
+			continue
+		}
+		pod := resolver.Resolve(e.PID)
+		if pod == nil || !policy.Allow(&agentpolicy.PodInfo{Namespace: pod.Namespace, PodName: pod.PodName}, agentpolicy.ProcessInfo{Comm: e.CommString()}) {
+			r.Filtered++
+			continue
+		}
+		if !c.Light {
+			r.Policy.observe(uint64(time.Since(tick)))
+		}
+		if c.Stage == "policy" {
+			continue
+		}
+		addr := e.RemoteAddressString()
+		if c.Missing || addr == "" {
+			if !c.Light {
+				tick = time.Now()
+			}
+			if endpoint, ok := agentebpf.FDRemoteEndpoint(e.PID, e.FD); ok {
+				e.RemoteFamily, e.RemoteIP, e.RemoteAddr, e.RemotePort = endpoint.RemoteFamily, endpoint.RemoteIP, endpoint.RemoteAddr, endpoint.RemotePort
+				addr = e.RemoteAddressString()
+			}
+			if !c.Light {
+				r.Proc.observe(uint64(time.Since(tick)))
+			}
+		}
+		peer := resolver.ResolveAddress(addr)
+		if c.Stage == "proc" {
+			continue
+		}
+		if !c.Light {
+			tick = time.Now()
+		}
+		md := parser.enrich(e, pod.PodName)
+		if !c.Light {
+			r.Semantic.observe(uint64(time.Since(tick)))
+		}
+		if !shouldSendTraceEvent(e.Protocol, md) {
+			r.Filtered++
+			continue
+		}
+		if c.Stage == "semantic" {
+			continue
+		}
+		if sender == nil {
+			t.Fatal("invalid stage")
+		}
+		var ns, name, kind string
+		if peer != nil {
+			ns, name, kind = peer.Namespace, peer.PodName, model.EndpointKindWorkload
+		}
+		if !c.Light {
+			tick = time.Now()
+		}
+		sender.SendWithMetadata(e, pod.Namespace, pod.PodName, ns, name, kind, md)
+		expected.add(e.TimestampNs, uint32(e.Direction))
+		if !c.Light {
+			r.Enqueue.observe(uint64(time.Since(tick)))
+			s := counters.Snapshot()
+			if s.EventsEnqueued > s.EventsSent {
+				r.MaxPending = max(r.MaxPending, s.EventsEnqueued-s.EventsSent)
+			}
+		}
+	}
+	requireOK(t, <-done)
+	r.CaptureUS = time.Since(start).Microseconds()
+	cpu1 := readCPUStat(path)
+	runtime.ReadMemStats(&mem1)
+	if !cpu0.valid || !cpu1.valid {
+		t.Fatal("missing cgroup v2 CPU statistics")
+	}
+	r.CPUUS = cpu1.usage - cpu0.usage
+	r.ThrottledUS = cpu1.throttled - cpu0.throttled
+	r.Throttles = cpu1.periods - cpu0.periods
+	r.GCs = uint64(mem1.NumGC - mem0.NumGC)
+	r.GCPauseNS = mem1.PauseTotalNs - mem0.PauseTotalNs
+	after, err := loader.BPFStats()
+	requireOK(t, err)
+	r.Submitted = after.MainEventsSubmitted - before.MainEventsSubmitted
+	r.Failed = after.MainRingbufReserveFailed - before.MainRingbufReserveFailed
+	for _, l := range []*latency{&r.Wait, &r.Policy, &r.Proc, &r.Semantic, &r.Enqueue} {
+		l.finish()
+	}
+	if sender != nil {
+		if c.Offline {
+			startSink()
+		}
+		defer sink.Close()
+		until := time.Now().Add(15 * time.Second)
+		for {
+			s := counters.Snapshot()
+			r.Sent, r.Dropped = s.EventsSent, s.EventsDropped
+			if r.Sent+r.Dropped == expected.Count {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatal("sender drain timeout")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		sender.Close()
+		var got receipt
+		requireOK(t, sink.SetReadDeadline(time.Now().Add(5*time.Second)))
+		requireOK(t, json.NewDecoder(sink).Decode(&got))
+		r.Received = got.Count
+		if r.Dropped == 0 && got != expected {
+			t.Error("collector sequence mismatch")
+		}
+	}
+	data, err := json.Marshal(r)
+	requireOK(t, err)
+	fmt.Printf("LOSS %s\n", data)
+	if r.Read != r.Submitted || r.Submitted+r.Failed != uint64(c.Events) || r.Filtered != 0 || r.Received != r.Sent || r.Dropped != 0 {
+		t.Fatal("unaccounted or downstream losses")
+	}
+}
