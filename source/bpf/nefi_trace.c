@@ -6,6 +6,7 @@
 
 #include <linux/bpf.h>
 #include <bpf/bpf_helpers.h>
+#include "include/nefi_kernel.h"
 
 // byte order helpers — bpf_endian.h가 없는 환경을 위한 fallback
 // __builtin_bswap*는 clang이 항상 인라인으로 처리하므로 BPF verifier 거부 없음
@@ -56,37 +57,6 @@ struct sockaddr_in6 {
 	u32 sin6_flowinfo;
 	u8  sin6_addr[16];
 	u32 sin6_scope_id;
-};
-
-// ─── Tracepoint context structs ─────────────────────────────────
-
-struct trace_event_raw_sys_enter {
-	unsigned short common_type;
-	unsigned char  common_flags;
-	unsigned char  common_preempt_count;
-	int            common_pid;
-	long           id;
-	unsigned long  args[6];
-};
-
-struct trace_event_raw_sys_exit {
-	unsigned short common_type;
-	unsigned char  common_flags;
-	unsigned char  common_preempt_count;
-	int            common_pid;
-	long           id;
-	long           ret;
-};
-
-struct trace_event_raw_sched_process_fork {
-	unsigned short common_type;
-	unsigned char  common_flags;
-	unsigned char  common_preempt_count;
-	int            common_pid;
-	char           parent_comm[16];
-	int            parent_pid;
-	char           child_comm[16];
-	int            child_pid;
 };
 
 // ─── Protocol & message type enums (Pixie-compatible) ───────────
@@ -1316,8 +1286,7 @@ int tp_sys_exit_accept(struct trace_event_raw_sys_exit *ctx)
 
 // ─── write (socket only) ────────────────────────────────────────
 
-SEC("tracepoint/syscalls/sys_enter_write")
-int tp_sys_enter_write(struct trace_event_raw_sys_enter *ctx)
+static __always_inline int enter_write(struct trace_event_raw_sys_enter *ctx)
 {
 	u64 id  = bpf_get_current_pid_tgid();
 	u32 pid = id >> 32;
@@ -1338,6 +1307,30 @@ int tp_sys_enter_write(struct trace_event_raw_sys_enter *ctx)
 	a.fd  = (u32)fd;
 	bpf_map_update_elem(&active_send_args, &id, &a, BPF_ANY);
 	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_write")
+int tp_sys_enter_write(struct trace_event_raw_sys_enter *ctx)
+{
+	return enter_write(ctx);
+}
+
+// On kernels with a dynamic write buffer the loader selects this hook
+// instead of sys_enter_write, which can silently miss writes.
+SEC("tracepoint/raw_syscalls/sys_enter")
+int tp_raw_enter_write(struct trace_event_raw_sys_enter *ctx)
+{
+	// Use the target syscall ABI, not the build host's asm/unistd.h.
+#if defined(__TARGET_ARCH_x86)
+	const long nr_write = 1;
+#elif defined(__TARGET_ARCH_arm64)
+	const long nr_write = 64;
+#else
+#error "Missing target write syscall number"
+#endif
+	if (ctx->id != nr_write)
+		return 0;
+	return enter_write(ctx);
 }
 
 SEC("tracepoint/syscalls/sys_exit_write")

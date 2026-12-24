@@ -146,6 +146,8 @@ MVP release readiness, 현재 live/manifest image 상태와 다음 hardening 항
 ## 요구 사항
 
 - Linux 커널 **5.8+** (BPF ring buffer 지원 필요)
+- tracefs의 `events/syscalls/sys_enter_write/format`을 읽을 수 있어야 합니다. 동적 버퍼가 있는 커널에서는 `raw_syscalls/sys_enter`가 필요합니다.
+- `sched_process_fork`의 PID 위치는 커널 BTF로 재배치합니다. BTF나 해당 타입이 없으면 tracefs의 `events/sched/sched_process_fork/format`을 읽을 수 있어야 합니다. 둘 다 사용할 수 없으면 Agent는 초기화를 중단합니다.
 - Kubernetes **1.24+**
 - `privileged` 권한이 있는 DaemonSet Pod (`hostPID`, `hostNetwork` 필요)
 - 노드에 `/sys/kernel/debug` 마운트

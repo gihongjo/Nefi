@@ -91,7 +91,12 @@ func NewSSLLoader(sharedEvents, sharedStats, sharedConnInfo *ciliumebpf.Map) (*S
 	if sharedStats != nil {
 		replacements["event_stats"] = sharedStats
 	}
+	kernelTypes, err := forkKernelTypes()
+	if err != nil {
+		return nil, err
+	}
 	opts := &ciliumebpf.CollectionOptions{
+		Programs:        ciliumebpf.ProgramOptions{KernelTypes: kernelTypes},
 		MapReplacements: replacements,
 	}
 

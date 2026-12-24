@@ -12,6 +12,7 @@
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
+#include "include/nefi_kernel.h"
 
 typedef unsigned char       u8;
 typedef unsigned short      u16;
@@ -40,26 +41,6 @@ struct user_pt_regs {
 	u64 pstate;
 };
 #endif
-
-struct trace_event_raw_sys_enter {
-	unsigned short common_type;
-	unsigned char  common_flags;
-	unsigned char  common_preempt_count;
-	int            common_pid;
-	long           id;
-	unsigned long  args[6];
-};
-
-struct trace_event_raw_sched_process_fork {
-	unsigned short common_type;
-	unsigned char  common_flags;
-	unsigned char  common_preempt_count;
-	int            common_pid;
-	char           parent_comm[16];
-	int            parent_pid;
-	char           child_comm[16];
-	int            child_pid;
-};
 
 #define AF_INET 2
 #define AF_INET6 10

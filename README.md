@@ -140,6 +140,8 @@ items are tracked in [support/docs/release-readiness.ko.md](support/docs/release
 ## Requirements
 
 - Linux kernel **5.8+** (BPF ring buffer required)
+- Readable tracefs `events/syscalls/sys_enter_write/format`. Kernels with a dynamic write buffer need `raw_syscalls/sys_enter` for write entry.
+- Fork PID offsets are relocated using kernel BTF. If BTF or the event type is absent, the agent needs readable `events/sched/sched_process_fork/format` in tracefs. Startup fails if neither source is available.
 - Kubernetes **1.24+**
 - Privileged DaemonSet pods with `hostPID` and `hostNetwork`
 - `/sys/kernel/debug` mounted on nodes

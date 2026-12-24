@@ -79,6 +79,7 @@ type nefiTraceSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type nefiTraceProgramSpecs struct {
+	TpRawEnterWrite    *ebpf.ProgramSpec `ebpf:"tp_raw_enter_write"`
 	TpSchedProcessExit *ebpf.ProgramSpec `ebpf:"tp_sched_process_exit"`
 	TpSchedProcessFork *ebpf.ProgramSpec `ebpf:"tp_sched_process_fork"`
 	TpSysEnterAccept   *ebpf.ProgramSpec `ebpf:"tp_sys_enter_accept"`
@@ -187,6 +188,7 @@ type nefiTraceVariables struct {
 //
 // It can be passed to loadNefiTraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nefiTracePrograms struct {
+	TpRawEnterWrite    *ebpf.Program `ebpf:"tp_raw_enter_write"`
 	TpSchedProcessExit *ebpf.Program `ebpf:"tp_sched_process_exit"`
 	TpSchedProcessFork *ebpf.Program `ebpf:"tp_sched_process_fork"`
 	TpSysEnterAccept   *ebpf.Program `ebpf:"tp_sys_enter_accept"`
@@ -215,6 +217,7 @@ type nefiTracePrograms struct {
 
 func (p *nefiTracePrograms) Close() error {
 	return _NefiTraceClose(
+		p.TpRawEnterWrite,
 		p.TpSchedProcessExit,
 		p.TpSchedProcessFork,
 		p.TpSysEnterAccept,

@@ -36,6 +36,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 
 	ciliumebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -56,8 +58,15 @@ type Loader struct {
 
 // New loads the BPF objects, attaches tracepoints, and opens the ring buffer.
 func New() (*Loader, error) {
+	kernelTypes, err := forkKernelTypes()
+	if err != nil {
+		return nil, err
+	}
+	opts := &ciliumebpf.CollectionOptions{
+		Programs: ciliumebpf.ProgramOptions{KernelTypes: kernelTypes},
+	}
 	var objs nefiTraceObjects
-	if err := loadNefiTraceObjects(&objs, nil); err != nil {
+	if err := loadNefiTraceObjects(&objs, opts); err != nil {
 		return nil, fmt.Errorf("loading BPF objects: %w", err)
 	}
 
@@ -78,12 +87,34 @@ func New() (*Loader, error) {
 	return l, nil
 }
 
+func tracepointFormat(event string) ([]byte, error) {
+	path := "/events/" + event + "/format"
+	format, err := os.ReadFile("/sys/kernel/tracing" + path)
+	if err != nil {
+		return os.ReadFile("/sys/kernel/debug/tracing" + path)
+	}
+	return format, nil
+}
+
 // attach hooks all BPF programs to their respective tracepoints.
 func (l *Loader) attach() error {
 	type entry struct {
 		group string
 		name  string
 		prog  *ciliumebpf.Program
+	}
+
+	// Dynamic user-buffer capture can suppress sys_enter_write callbacks
+	// even after a successful attach. Use exactly one entry hook and retain
+	// the same exit handler, socket filter and protocol inference.
+	write := entry{"syscalls", "sys_enter_write", l.objs.TpSysEnterWrite}
+	format, err := tracepointFormat("syscalls/sys_enter_write")
+	if err != nil {
+		return fmt.Errorf("reading sys_enter_write format: %w", err)
+	}
+	if bytes.Contains(format, []byte("field:__data_loc")) {
+		write = entry{"raw_syscalls", "sys_enter", l.objs.TpRawEnterWrite}
+		log.Print("[BPF] dynamic sys_enter_write format; using raw_syscalls/sys_enter for write")
 	}
 
 	// bpf2go generates program fields named in PascalCase from C function names.
@@ -96,7 +127,7 @@ func (l *Loader) attach() error {
 		{"syscalls", "sys_exit_accept4", l.objs.TpSysExitAccept4},
 		{"syscalls", "sys_enter_accept", l.objs.TpSysEnterAccept},
 		{"syscalls", "sys_exit_accept", l.objs.TpSysExitAccept},
-		{"syscalls", "sys_enter_write", l.objs.TpSysEnterWrite},
+		write,
 		{"syscalls", "sys_exit_write", l.objs.TpSysExitWrite},
 		{"syscalls", "sys_enter_read", l.objs.TpSysEnterRead},
 		{"syscalls", "sys_exit_read", l.objs.TpSysExitRead},

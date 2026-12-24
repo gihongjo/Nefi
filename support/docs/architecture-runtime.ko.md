@@ -193,6 +193,20 @@ latency는 해당 관측 지점의 요청/응답 시간 차다. 순수 network R
 
 server 주소가 없으면 stdout/debug 경로다. 이때 server 전송용 semantic pipeline과 TCP hint 전송을 시작하지 않는다.
 
+### 커널 호환성 확인
+
+- 기본 및 SSL BPF는 `sched_process_fork`의 `parent_pid`, `child_pid`를 CO-RE로 재배치한다.
+  커널 BTF 또는 해당 타입이 없으면 tracefs `format`에서 두 필드 위치를 읽어 재배치한다.
+  고정 길이 `comm`이나 커널 버전으로 위치를 추정하지 않는다.
+- `sys_enter_write`의 tracefs `format`에 동적 필드(`__data_loc`)가 있는 환경에서
+  연결에 성공해도 일부 쓰기 이벤트가 전달되지 않는 현상이 관측됐다.
+  이 형식이면 `raw_syscalls/sys_enter`에서 대상 아키텍처의 `write`만 선별한다.
+  syscall마다 번호 비교 비용이 추가되며, 기존 `sys_enter_write`와 동시에 연결하지 않는다.
+  두 경로는 동일한 PID·소켓 필터와 `sys_exit_write`를 사용한다.
+- Linux 테스트 노드에서 host PID, tracefs, BPF 권한 및 `sleep`이 있으면 저장소 루트에서
+  `NEFI_TEST_LIVE_BPF=1 go test -count=1 -run '^TestLiveCapture$' ./source/internal/agent/ebpf`
+  로 PID 상속·정리와 loopback HTTP 송수신을 검증할 수 있다.
+
 ### 관측 대상 선택
 
 [policy](../../source/internal/agent/policy/policy.go)는 namespace와 process deny 규칙을 평가한다.
