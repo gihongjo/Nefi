@@ -34,12 +34,20 @@ func Parse(payload []byte) *Result {
 
 	// 응답 판별: "HTTP/"로 시작
 	if bytes.HasPrefix(payload, []byte("HTTP/")) {
+		if r := fastHTTP1(payload, ""); r != nil {
+			return r
+		}
 		return parseResponse(payload)
 	}
 
 	// 요청 판별: 알려진 HTTP 메서드로 시작
-	if isHTTPRequest(payload) {
-		return parseRequest(payload)
+	for _, prefix := range httpMethods {
+		if bytes.HasPrefix(payload, []byte(prefix)) {
+			if r := fastHTTP1(payload[len(prefix):], prefix[:len(prefix)-1]); r != nil {
+				return r
+			}
+			return parseRequest(payload)
+		}
 	}
 
 	return nil
@@ -118,13 +126,4 @@ func firstLine(payload []byte) string {
 var httpMethods = []string{
 	"GET ", "POST ", "PUT ", "DELETE ", "PATCH ",
 	"HEAD ", "OPTIONS ", "CONNECT ", "TRACE ",
-}
-
-func isHTTPRequest(payload []byte) bool {
-	for _, m := range httpMethods {
-		if bytes.HasPrefix(payload, []byte(m)) {
-			return true
-		}
-	}
-	return false
 }
