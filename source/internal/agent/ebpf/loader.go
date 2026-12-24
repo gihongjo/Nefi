@@ -10,15 +10,15 @@
 // 흐름:
 //
 //  1. New() 호출
-//     → loadNefiTraceObjects(): BPF .o 파일을 커널에 로드
-//     → attach(): 각 syscall tracepoint에 BPF 프로그램 연결
+//     → loadNefiTrace(): BPF .o 파일의 프로그램·맵 정의 읽기
+//     → loadGroups(): 필수 및 선택 그룹별로 로드하고 tracepoint 연결
 //     - connect/accept4  : 소켓 FD를 socket_fds 맵에 등록
 //     - write/read       : socket_fds에 있는 FD만 페이로드 캡처
 //     - sendto/recvfrom  : 자동 FD 등록 + 페이로드 캡처
 //     - close            : socket_fds 및 conn_state 정리
 //     → ringbuf.NewReader(): 커널 ringbuf 구독 시작
 //
-//  2. Read() 반복 호출 (main.go의 루프에서)
+//  2. ReadInto() 반복 호출 (main.go의 루프에서)
 //     → 커널이 이벤트를 ringbuf에 쓸 때까지 블로킹
 //     → 바이너리 데이터를 model.DataEvent 구조체로 역직렬화해서 반환
 //
@@ -32,14 +32,13 @@
 package ebpf
 
 import (
-	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
-	"log"
+	"io"
 	"os"
 
 	ciliumebpf "github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 
 	"github.com/gihongjo/nefi/internal/model"
@@ -50,35 +49,43 @@ import (
 
 // Loader manages the BPF program lifecycle: load, attach, read events.
 type Loader struct {
-	objs   nefiTraceObjects
-	links  []link.Link
-	reader *ringbuf.Reader
+	objs        nefiTraceMaps
+	links       []io.Closer
+	reader      *ringbuf.Reader
+	unavailable []string
+}
+
+// UnavailableGroups is fixed before capture starts.
+func (l *Loader) UnavailableGroups() []string {
+	return append([]string(nil), l.unavailable...)
 }
 
 // New loads the BPF objects, attaches tracepoints, and opens the ring buffer.
 func New() (*Loader, error) {
+	spec, err := loadNefiTrace()
+	if err != nil {
+		return nil, err
+	}
+	return newLoader(spec)
+}
+
+func newLoader(spec *ciliumebpf.CollectionSpec) (*Loader, error) {
 	logKernelCapabilities()
 	kernelTypes, err := forkKernelTypes()
 	if err != nil {
 		return nil, err
 	}
-	opts := &ciliumebpf.CollectionOptions{
-		Programs: ciliumebpf.ProgramOptions{KernelTypes: kernelTypes},
+	format, err := tracepointFormat("syscalls/sys_enter_write")
+	if err != nil {
+		return nil, fmt.Errorf("reading sys_enter_write format: %w", err)
 	}
-	var objs nefiTraceObjects
-	if err := loadNefiTraceObjects(&objs, opts); err != nil {
-		logTracepointHelpers()
-		return nil, loadError("main", err)
-	}
-
-	l := &Loader{objs: objs}
-
-	if err := l.attach(); err != nil {
-		objs.Close()
-		return nil, fmt.Errorf("BPF probe=main stage=attach: %w", err)
+	l := new(Loader)
+	if err := l.loadGroups(spec, writeHook(format), ciliumebpf.ProgramOptions{KernelTypes: kernelTypes}); err != nil {
+		l.Close()
+		return nil, err
 	}
 
-	reader, err := ringbuf.NewReader(objs.Events)
+	reader, err := ringbuf.NewReader(l.objs.Events)
 	if err != nil {
 		l.Close()
 		return nil, fmt.Errorf("opening ring buffer: %w", err)
@@ -95,73 +102,6 @@ func tracepointFormat(event string) ([]byte, error) {
 		return os.ReadFile("/sys/kernel/debug/tracing" + path)
 	}
 	return format, nil
-}
-
-// attach hooks all BPF programs to their respective tracepoints.
-func (l *Loader) attach() error {
-	type entry struct {
-		group string
-		name  string
-		prog  *ciliumebpf.Program
-	}
-
-	// Dynamic user-buffer capture can suppress sys_enter_write callbacks
-	// even after a successful attach. Use exactly one entry hook and retain
-	// the same exit handler, socket filter and protocol inference.
-	write := entry{"syscalls", "sys_enter_write", l.objs.TpSysEnterWrite}
-	format, err := tracepointFormat("syscalls/sys_enter_write")
-	if err != nil {
-		return fmt.Errorf("reading sys_enter_write format: %w", err)
-	}
-	if bytes.Contains(format, []byte("field:__data_loc")) {
-		write = entry{"raw_syscalls", "sys_enter", l.objs.TpRawEnterWrite}
-	}
-
-	// bpf2go generates program fields named in PascalCase from C function names.
-	// e.g. tp_sys_enter_connect -> TpSysEnterConnect
-	entries := []entry{
-		{"sched", "sched_process_fork", l.objs.TpSchedProcessFork},
-		{"sched", "sched_process_exit", l.objs.TpSchedProcessExit},
-		{"syscalls", "sys_enter_connect", l.objs.TpSysEnterConnect},
-		{"syscalls", "sys_enter_accept4", l.objs.TpSysEnterAccept4},
-		{"syscalls", "sys_exit_accept4", l.objs.TpSysExitAccept4},
-		{"syscalls", "sys_enter_accept", l.objs.TpSysEnterAccept},
-		{"syscalls", "sys_exit_accept", l.objs.TpSysExitAccept},
-		write,
-		{"syscalls", "sys_exit_write", l.objs.TpSysExitWrite},
-		{"syscalls", "sys_enter_read", l.objs.TpSysEnterRead},
-		{"syscalls", "sys_exit_read", l.objs.TpSysExitRead},
-		{"syscalls", "sys_enter_sendto", l.objs.TpSysEnterSendto},
-		{"syscalls", "sys_exit_sendto", l.objs.TpSysExitSendto},
-		{"syscalls", "sys_enter_sendmsg", l.objs.TpSysEnterSendmsg},
-		{"syscalls", "sys_exit_sendmsg", l.objs.TpSysExitSendmsg},
-		{"syscalls", "sys_enter_recvfrom", l.objs.TpSysEnterRecvfrom},
-		{"syscalls", "sys_exit_recvfrom", l.objs.TpSysExitRecvfrom},
-		// recvmsg: Java NIO (Tomcat/Spring Boot) may use this instead of read()
-		{"syscalls", "sys_enter_recvmsg", l.objs.TpSysEnterRecvmsg},
-		{"syscalls", "sys_exit_recvmsg", l.objs.TpSysExitRecvmsg},
-		// writev: scatter-gather write used by libcurl and some runtimes
-		{"syscalls", "sys_enter_writev", l.objs.TpSysEnterWritev},
-		{"syscalls", "sys_exit_writev", l.objs.TpSysExitWritev},
-		// readv: scatter-gather read used by some Java NIO implementations
-		{"syscalls", "sys_enter_readv", l.objs.TpSysEnterReadv},
-		{"syscalls", "sys_exit_readv", l.objs.TpSysExitReadv},
-		{"syscalls", "sys_enter_close", l.objs.TpSysEnterClose},
-	}
-
-	for _, e := range entries {
-		lnk, err := link.Tracepoint(e.group, e.name, e.prog, nil)
-		if err != nil {
-			for _, prev := range l.links {
-				prev.Close()
-			}
-			return fmt.Errorf("tracepoint %s/%s: %w", e.group, e.name, err)
-		}
-		l.links = append(l.links, lnk)
-	}
-	log.Printf("[BPF] attached=%d write=%s/%s", len(l.links), write.group, write.name)
-
-	return nil
 }
 
 // EventRecord is owned by one consumer. Reuse it after processing Event;
@@ -254,7 +194,8 @@ func replaceAllowedPIDs(m *ciliumebpf.Map, pids []uint32) error {
 		if _, ok := allowed[key]; ok {
 			continue
 		}
-		if err := m.Delete(key); err != nil {
+		// sched_process_exit may have already removed this PID.
+		if err := m.Delete(key); err != nil && !errors.Is(err, ciliumebpf.ErrKeyNotExist) {
 			return fmt.Errorf("deleting stale allowed pid %d: %w", key, err)
 		}
 	}

@@ -116,6 +116,7 @@ type agentTelemetryResponse struct {
 	GRPCUprobeFailureReasons    map[string]uint64          `json:"grpc_uprobe_failure_reasons,omitempty"`
 	GRPCUprobeTargets           []grpcUprobeTargetResponse `json:"grpc_uprobe_targets,omitempty"`
 	GRPCUprobeTargetsTruncated  bool                       `json:"grpc_uprobe_targets_truncated,omitempty"`
+	UnavailableCaptureGroups    []string                   `json:"unavailable_capture_groups,omitempty"`
 }
 
 type grpcUprobeTargetResponse struct {
@@ -301,7 +302,7 @@ func telemetryResponse(t agentstate.Telemetry) *agentTelemetryResponse {
 		t.BPFStatsLastError == "" && t.GRPCUprobeAttached == 0 &&
 		t.GRPCUprobeFailed == 0 && t.GRPCUprobeRetryPending == 0 &&
 		len(t.GRPCUprobeFailureReasons) == 0 && len(t.GRPCUprobeTargets) == 0 &&
-		!t.GRPCUprobeTargetsTruncated {
+		!t.GRPCUprobeTargetsTruncated && len(t.UnavailableCaptureGroups) == 0 {
 		return nil
 	}
 	return &agentTelemetryResponse{
@@ -332,6 +333,7 @@ func telemetryResponse(t agentstate.Telemetry) *agentTelemetryResponse {
 		GRPCUprobeFailureReasons:    t.GRPCUprobeFailureReasons,
 		GRPCUprobeTargets:           grpcUprobeTargetResponses(t.GRPCUprobeTargets),
 		GRPCUprobeTargetsTruncated:  t.GRPCUprobeTargetsTruncated,
+		UnavailableCaptureGroups:    t.UnavailableCaptureGroups,
 	}
 }
 

@@ -203,7 +203,7 @@ agent ConfigMap:
 | `allowed_pid_refresh_interval` | `--allowed-pid-refresh-interval` | `10s` | 새 Pod 또는 short-lived child 반영이 늦으면 낮춘다. 너무 낮추면 `/proc` scan 부담이 늘 수 있다. |
 | `grpc_uprobe_scan_interval` | `--grpc-uprobe-scan-interval` | `5s` | opt-in gRPC workload가 많아 scanner CPU가 보이면 늘린다. 늘리면 attach 반영이 늦어진다. |
 | `conn_scan_interval` | `--conn-scan-interval` | `30s` | TCP-only edge freshness와 scan 부담의 균형값이다. 늘리면 TCP hint edge 갱신이 늦어진다. |
-| `sender_queue_size` | `--sender-queue-size` | `512` | server 연결 지연이나 순간 burst에서 drop을 줄이고 싶으면 늘린다. 늘리면 agent memory 사용량이 증가한다. |
+| `sender_queue_size` | `--sender-queue-size` | `512` | 기본 전송 채널 항목 수. 가득 차면 별도로 최대 4MiB까지 정제된 메타데이터를 임시 보관한 뒤 순서대로 전송한다. |
 | `go_memory_limit_percent` | `--go-memory-limit-percent` | `70` | Downward API로 전달된 container memory limit 중 Go runtime이 사용할 soft limit 비율이다. 나머지는 BPF/native memory와 순간 allocation 여유로 남긴다. `0`은 비활성화하며 `90`을 초과할 수 없다. |
 
 server ConfigMap:

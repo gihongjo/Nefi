@@ -154,7 +154,7 @@ func parseConfig() agentConfig {
 	flag.DurationVar(&cfg.allowedPIDRefreshInterval, "allowed-pid-refresh-interval", defaultAllowedPIDRefreshInterval, "interval for reconciling the BPF allowed PID/cgroup allowlist")
 	flag.DurationVar(&cfg.grpcUprobeScanInterval, "grpc-uprobe-scan-interval", defaultGRPCUprobeScanInterval, "interval for scanning opt-in processes for Go gRPC uprobes")
 	flag.DurationVar(&cfg.connScanInterval, "conn-scan-interval", defaultConnScanInterval, "interval for scanning established TCP connections and sending topology hints")
-	flag.IntVar(&cfg.senderQueueSize, "sender-queue-size", defaultSenderQueueSize, "bounded gRPC sender queue size; full queue drops events instead of blocking capture")
+	flag.IntVar(&cfg.senderQueueSize, "sender-queue-size", defaultSenderQueueSize, "gRPC channel capacity; overflow holds up to 4 MiB of serialized metadata before dropping new messages")
 	flag.IntVar(&cfg.goMemoryLimitPercent, "go-memory-limit-percent", defaultGoMemoryLimitPercent, "Go runtime soft memory limit as a percentage of NEFI_CONTAINER_MEMORY_LIMIT_BYTES; 0 disables")
 	flag.BoolVar(&cfg.allowUnresolvedProcesses, "allow-unresolved-processes", false, "allow tracing processes that cannot be resolved to a Kubernetes pod")
 	flag.Parse()
@@ -422,7 +422,7 @@ func main() {
 	}()
 
 	if snapshot, err := syncAllowedTargets(loader, pidFilter, selfPID); err != nil {
-		log.Printf("[WARN] initial allowed target sync failed: %v", err)
+		log.Fatalf("initial allowed target sync failed: %v", err)
 	} else {
 		fmt.Printf("[+] BPF allowed targets initialised: %d process(es), %d cgroup(s)\n",
 			len(snapshot.pids), len(snapshot.cgroups))
@@ -436,15 +436,17 @@ func main() {
 		fmt.Println("[+] Existing socket seed disabled")
 	}
 
+	unavailable := loader.UnavailableGroups()
 	if cfg.enableOpenSSLUprobe || cfg.dangerouslyEnableGoTLSUprobe {
 		tlsPIDFilter := newTLSUprobePIDFilter(resolver, targetPolicy, tlsUprobeTargets)
 		sslLoader, err := agentebpf.NewSSLLoader(loader.EventsMap(), loader.EventStatsMap(), loader.ConnInfoMap())
 		if err != nil {
+			unavailable = append(unavailable, "tls-uprobe")
 			log.Printf("[WARN] SSL/TLS tracing disabled: %v", err)
 		} else {
 			defer sslLoader.Close()
 			if snapshot, err := syncAllowedTargets(sslLoader, tlsPIDFilter, selfPID); err != nil {
-				log.Printf("[WARN] initial TLS uprobe allowed target sync failed: %v", err)
+				log.Fatalf("initial TLS uprobe allowed target sync failed: %v", err)
 			} else {
 				fmt.Printf("[+] TLS uprobe allowed target maps initialised: %d process(es), %d cgroup(s)\n",
 					len(snapshot.pids), len(snapshot.cgroups))
@@ -474,11 +476,12 @@ func main() {
 		grpcPIDFilter := newGRPCUprobePIDFilter(resolver, targetPolicy, grpcUprobeTargets)
 		grpcLoader, err = agentebpf.NewGRPCLoader(loader.EventsMap(), loader.EventStatsMap(), nil)
 		if err != nil {
+			unavailable = append(unavailable, "grpc-uprobe")
 			log.Printf("[WARN] Go gRPC header tracing disabled: %v", err)
 		} else {
 			defer grpcLoader.Close()
 			if n, err := syncAllowedPIDs(grpcLoader, grpcPIDFilter, selfPID); err != nil {
-				log.Printf("[WARN] initial gRPC uprobe allowed PID sync failed: %v", err)
+				log.Fatalf("initial gRPC uprobe allowed PID sync failed: %v", err)
 			} else {
 				fmt.Printf("[+] gRPC uprobe allowed PID map initialised: %d process(es)\n", n)
 			}
@@ -505,7 +508,7 @@ func main() {
 	// lifetime of the agent. A later load can repopulate the cache.
 	btf.FlushKernelSpec()
 	if sender != nil {
-		go runTelemetry(sender, metrics, resolver, loader, grpcLoader, telemetryInterval)
+		go runTelemetry(sender, metrics, resolver, loader, grpcLoader, unavailable, telemetryInterval)
 		go runConnScanner(sender, resolver, pidFilter, selfPID, cfg.connScanInterval)
 		fmt.Printf("[+] TCP connection hints active (%s scan interval)\n", cfg.connScanInterval)
 		fmt.Printf("[+] Agent telemetry active (%s interval)\n", telemetryInterval)
@@ -782,7 +785,7 @@ func runAllowedPIDRefresh(loader allowedPIDReplacer, filter agentebpf.PIDFilter,
 	defer ticker.Stop()
 	for range ticker.C {
 		if _, err := syncAllowedPIDs(loader, filter, selfPID); err != nil {
-			log.Printf("[WARN] allowed PID sync failed: %v", err)
+			log.Fatalf("allowed PID sync failed: %v", err)
 		}
 	}
 }
@@ -795,12 +798,12 @@ func runAllowedTargetRefresh(loader allowedTargetReplacer, filter agentebpf.PIDF
 	defer ticker.Stop()
 	for range ticker.C {
 		if _, err := syncAllowedTargets(loader, filter, selfPID); err != nil {
-			log.Printf("[WARN] allowed target sync failed: %v", err)
+			log.Fatalf("allowed target sync failed: %v", err)
 		}
 	}
 }
 
-func runTelemetry(sender *agentgrpc.Sender, counters *agentmetrics.Counters, resolver *agentk8s.Resolver, loader *agentebpf.Loader, grpcLoader *agentebpf.GRPCLoader, interval time.Duration) {
+func runTelemetry(sender *agentgrpc.Sender, counters *agentmetrics.Counters, resolver *agentk8s.Resolver, loader *agentebpf.Loader, grpcLoader *agentebpf.GRPCLoader, unavailable []string, interval time.Duration) {
 	if sender == nil {
 		return
 	}
@@ -809,7 +812,9 @@ func runTelemetry(sender *agentgrpc.Sender, counters *agentmetrics.Counters, res
 	}
 
 	send := func() {
-		sender.SendTelemetry(buildAgentTelemetry(counters, resolver, loader, grpcLoader))
+		status := buildAgentTelemetry(counters, resolver, loader, grpcLoader)
+		status.UnavailableCaptureGroups = unavailable
+		sender.SendTelemetry(status)
 	}
 	send()
 

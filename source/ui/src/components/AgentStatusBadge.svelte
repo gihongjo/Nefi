@@ -8,6 +8,14 @@
   let agents = $state([]);
   let server = $state(null);
   let pollTimer = null;
+  const coverage = {
+    'readv/writev': '여러 버퍼를 한 번에 읽고 쓰는 통신',
+    'sendmsg/recvmsg': '메시지 단위로 주고받는 통신',
+    'sendto/recvfrom': 'DNS 등 일부 UDP·소켓 통신',
+    'grpc-uprobe': 'Go gRPC 헤더',
+    'tls-uprobe': 'TLS 암호화 전후 통신'
+  };
+  const partial = $derived(agents.filter(a => a.connected && a.telemetry?.unavailable_capture_groups?.length));
 
   async function load() {
     try {
@@ -28,7 +36,7 @@
 
   function hasProblems() {
     if (!loaded) return false;
-    if (total === 0 || connected < total) return true;
+    if (total === 0 || connected < total || partial.length) return true;
     if ((server?.store_subscriber_drops || 0) > 0 || (server?.hub_client_drops || 0) > 0) return true;
     return agents.some(a => {
       const t = a.telemetry;
@@ -80,11 +88,12 @@
       const t = a.telemetry;
       const base = `${a.connected ? 'connected' : 'disconnected'} ${a.node_name || a.peer_addr || a.id}`;
       if (!t) return `${base} (${a.received || 0} received)`;
+      const missing = t.unavailable_capture_groups?.length ? ` DEGRADED: ${t.unavailable_capture_groups.join(', ')}` : '';
       const resolver = t.resolver_last_error ? ` resolver_error=${t.resolver_last_error}` : '';
       const bpfError = t.bpf_stats_last_error ? ` bpf_error=${t.bpf_stats_last_error}` : '';
       const bpfByLoader = `main=${t.bpf_main_events_submitted || 0}/${t.bpf_main_ringbuf_reserve_failed || 0} grpc=${t.bpf_grpc_events_submitted || 0}/${t.bpf_grpc_ringbuf_reserve_failed || 0} ssl=${t.bpf_ssl_events_submitted || 0}/${t.bpf_ssl_ringbuf_reserve_failed || 0}`;
       const grpcAttach = `grpc_attach=${t.grpc_uprobe_attached || 0}/${t.grpc_uprobe_failed || 0}/${t.grpc_uprobe_retry_pending || 0}`;
-      return `${base} read=${t.events_read || 0} sent=${t.events_sent || 0} user_drop=${t.events_dropped || 0} hints=${t.conn_hints_sent || 0}/${t.conn_hints_dropped || 0} bpf=${bpfSubmitted(t)}/${bpfReserveFailed(t)} (${bpfByLoader}) ${grpcAttach}${grpcFailureReasonText(t)}${grpcTargetText(t)}${resolver}${bpfError}`;
+      return `${base}${missing} read=${t.events_read || 0} sent=${t.events_sent || 0} user_drop=${t.events_dropped || 0} hints=${t.conn_hints_sent || 0}/${t.conn_hints_dropped || 0} bpf=${bpfSubmitted(t)}/${bpfReserveFailed(t)} (${bpfByLoader}) ${grpcAttach}${grpcFailureReasonText(t)}${grpcTargetText(t)}${resolver}${bpfError}`;
     });
     if (server) {
       lines.push(`server store_drops=${server.store_subscriber_drops || 0} hub_drops=${server.hub_client_drops || 0}`);
@@ -108,8 +117,52 @@
 >
   Agents {loaded ? `${connected}/${total}` : '...'}
 </div>
+{#if partial.length}
+  <details class="coverage">
+    <summary>부분 수집 · {partial.length}개 노드</summary>
+    <div class="coverage-info">
+      <strong>아래 통신은 누락될 수 있습니다.</strong>
+      {#each partial as a}
+        <p>{a.node_name || a.peer_addr || a.id}</p>
+        {#each a.telemetry.unavailable_capture_groups as group}
+          <div>{coverage[group] ?? '선택 수집 기능'} <code>{group}</code></div>
+        {/each}
+      {/each}
+    </div>
+  </details>
+{/if}
 
 <style>
+  .coverage {
+    position: relative;
+    align-self: flex-end;
+    margin-bottom: 2px;
+    color: #fcd34d;
+    font-size: 12px;
+  }
+  .coverage summary {
+    cursor: pointer;
+    padding: 4px 9px;
+    background: #422006;
+    border-radius: 8px;
+    white-space: nowrap;
+  }
+  .coverage-info {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 6px);
+    width: min(320px, 65vw);
+    max-height: 40vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    padding: 12px;
+    border: 1px solid #854d0e;
+    border-radius: 8px;
+    background: #0f172a;
+    color: #cbd5e1;
+    line-height: 1.6;
+  }
+  .coverage-info p { margin: 8px 0 0; color: #fcd34d; }
   .agent-badge {
     font-size: 12px;
     padding: 4px 10px;

@@ -206,9 +206,22 @@ server 주소가 없으면 stdout/debug 경로다. 이때 server 전송용 seman
   이 형식이면 `raw_syscalls/sys_enter`에서 대상 아키텍처의 `write`만 선별한다.
   syscall마다 번호 비교 비용이 추가되며, 기존 `sys_enter_write`와 동시에 연결하지 않는다.
   두 경로는 동일한 PID·소켓 필터와 `sys_exit_write`를 사용한다.
+- `fork/exit`, `connect/accept/accept4/close`, `read/write` 및 필터는 필수다.
+  필수 hook을 연결할 수 없거나 PID/cgroup 허용 목록 동기화에 실패하면 Agent를 중단한다.
+  이미 종료한 PID를 다시 삭제할 때의 `ENOENT`는 동기화 실패가 아니다.
+- `readv/writev`, `sendmsg/recvmsg`, `sendto/recvfrom`은 각기 다른 선택 그룹이다.
+  같은 map을 공유하되 그룹별로 로드한다. 한 hook이라도 실패하면 그 그룹의 진입·종료
+  hook을 전부 해제하고 나머지는 유지한다. 해제를 확인할 수 없으면 중단한다.
+  실패 그룹은 `DEGRADED` 로그와 `/api/v1/agents`의 `telemetry.unavailable_capture_groups`로 확인한다.
+  설정에서 켠 TLS/gRPC loader의 초기 로드 실패도 이 목록에 포함한다.
+- 기본 CI는 권한 없이 AMD64·ARM64 오브젝트의 fork 재배치, write 경로 선택,
+  tracepoint 구성 및 개별 hook 실패 시 격리·중단을 검사한다.
 - Linux 테스트 노드에서 host PID, tracefs, BPF 권한 및 `sleep`이 있으면 저장소 루트에서
   `NEFI_TEST_LIVE_BPF=1 go test -count=1 -run '^TestLiveCapture$' ./source/internal/agent/ebpf`
-  로 PID 상속·정리와 loopback HTTP 송수신을 검증할 수 있다.
+  로 PID 상속·정리, 네 가지 방식의 loopback HTTP 송수신, 선택 기능 장애를 검증할 수 있다.
+  Kubernetes에서는 `python3 support/scripts/ci/test-live-capture.py --context CONTEXT --namespace nefi NODE1 NODE2`를 사용한다.
+  지정 노드별로 로컬 소스를 컴파일하고 기존 Agent 이미지로 임시 privileged Pod를 실행·삭제한다.
+  이 검사는 일반 CI와 분리되어 있으며 정상 모드에서 선택 그룹까지 모두 작동해야 통과한다.
 
 ### 관측 대상 선택
 
@@ -459,12 +472,14 @@ PID/cgroup 갱신 10초, gRPC scanner 5초, TCP scanner 30초, telemetry 10초�
 | 지점 | 정책 | 신호 |
 | --- | --- | --- |
 | BPF ring buffer | 4MiB. reserve 실패 시 event 생략 | `bpf_*_ringbuf_reserve_failed` |
-| sender queue | 기본 512개. full이면 capture를 막지 않고 drop | `events_dropped`, hint/telemetry drop |
+| sender queue | 기본 512개 + 필요 시 최대 4MiB 직렬화 버퍼. 한도 초과 시 새 메시지 drop | `events_dropped`, hint/telemetry drop |
 | gRPC 전송 | 실패한 event drop. 1~30초 backoff로 재연결 | sent/drop과 연결 상태 |
 | Store 구독 채널 | 구독자당 256개. 느리면 전달 생략 | `store_subscriber_drops` |
 | WebSocket client | client당 256개 send queue. 느리면 전달 생략 | `hub_client_drops` |
 
-장애 후 모두 재전송하는 durable queue나 exactly-once 처리는 없다.
+채널이 차면 정제한 메타데이터만 메모리에 직렬화해 FIFO로 이어 붙이고, 소진한 블록은 해제한다.
+4MiB는 프레임 길이와 블록 여유분을 포함한 추가 버퍼 용량이다. 프로세스 종료 시 사라지며,
+이미 전송을 시도한 메시지는 중복 방지를 위해 재전송하지 않는다. 영구 저장이나 exactly-once 처리는 없다.
 `events_sent`도 server가 영구 저장했다는 per-event ACK가 아니다.
 bucket이 최대 300개여도 endpoint/edge cardinality와 구독자 수에 따라 메모리는 달라진다.
 

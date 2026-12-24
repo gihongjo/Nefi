@@ -55,6 +55,7 @@ type Telemetry struct {
 	GRPCUprobeFailureReasons    map[string]uint64
 	GRPCUprobeTargets           []GRPCUprobeTargetStatus
 	GRPCUprobeTargetsTruncated  bool
+	UnavailableCaptureGroups    []string
 }
 
 type GRPCUprobeTargetStatus struct {
@@ -181,6 +182,7 @@ func (r *Registry) RecordTelemetry(id, nodeName string, telemetry *nefiv1.AgentT
 		GRPCUprobeFailureReasons:    copyStringUint64Map(telemetry.GrpcUprobeFailureReasons),
 		GRPCUprobeTargets:           grpcUprobeTargetStatuses(telemetry.GrpcUprobeTargets),
 		GRPCUprobeTargetsTruncated:  telemetry.GrpcUprobeTargetsTruncated,
+		UnavailableCaptureGroups:    append([]string(nil), telemetry.UnavailableCaptureGroups...),
 	}
 }
 

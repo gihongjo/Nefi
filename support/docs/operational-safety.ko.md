@@ -79,7 +79,12 @@ reason 해석:
 - edge별 protocol/operation/resource key cap: 64개 (`model.SemanticOperationResourceKeyLimit`)
 - edge latency detail sample cap: 최근 1000개
 - edge latency detail method summary cap: 8개
-- agent sender queue: 기본 512개 이벤트, `sender_queue_size` / `--sender-queue-size`로 조정
+- agent sender queue: 기본 512개 이벤트, `sender_queue_size` / `--sender-queue-size`로 조정. 포화 시 직렬화된 메타데이터를 최대 4MiB까지 메모리에 임시 보관한다.
+  `overflow dequeued`는 한 번에 누적 512개 이상 임시 보관한 메시지를 큐에서 모두 꺼냈다는 뜻이다.
+  서버 수신 확인은 아니다. 한도 초과나 전송 실패는 메시지 종류별 drop 지표에 반영한다.
+- Dashboard와 Topology의 `부분 수집`을 열면 연결 중인 노드별 누락 가능 범위를 확인할 수 있다.
+  예를 들어 `sendto/recvfrom`이 꺼진 노드에서는 DNS 조회가 보이지 않아도 요청이 없다고 단정할 수 없다.
+  수집 그룹이 빠져 있으면 drop이 0이어도 완전한 수집 결과가 아니다.
 - agent Go runtime memory: container memory limit의 기본 70%, `go_memory_limit_percent` / `--go-memory-limit-percent`로 조정. `0`은 비활성화, 최댓값은 90
 - server in-memory event store 기본 capacity: 10000개, `store_capacity` / `--capacity`로 조정
 

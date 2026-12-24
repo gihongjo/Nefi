@@ -249,6 +249,7 @@ func TestGetAgentsIncludesTelemetryAndServerMetrics(t *testing.T) {
 					},
 				},
 				GRPCUprobeTargetsTruncated: true,
+				UnavailableCaptureGroups:   []string{"readv/writev"},
 			},
 		},
 	}}, metrics)
@@ -301,6 +302,9 @@ func TestGetAgentsIncludesTelemetryAndServerMetrics(t *testing.T) {
 	}
 	if got := agent.Telemetry.GRPCUprobeTargets[0]; got.Target != "nefi-demo/grpcbin" || got.Status != "retry_pending" || got.Reason != "stripped_binary" || got.Attempts != 2 || got.NextRetryUnix != 999 {
 		t.Fatalf("grpc target status: %#v", got)
+	}
+	if got := agent.Telemetry.UnavailableCaptureGroups; len(got) != 1 || got[0] != "readv/writev" {
+		t.Fatalf("unexpected unavailable groups: %v", got)
 	}
 	if !agent.Telemetry.GRPCUprobeTargetsTruncated {
 		t.Fatalf("grpc target truncated flag should be true")

@@ -107,6 +107,8 @@ message AgentTelemetry {
   map<string, uint64> grpc_uprobe_failure_reasons = 25;
   repeated GRPCUprobeTargetStatus grpc_uprobe_targets = 26;
   bool grpc_uprobe_targets_truncated = 27;
+  // Requested capture groups that could not load or attach on this node.
+  repeated string unavailable_capture_groups = 28;
 }
 
 message GRPCUprobeTargetStatus {

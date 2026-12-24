@@ -577,7 +577,13 @@ function startServer() {
       return sendJSON(res, latencyResponseFor(edgeID, protocols));
     }
     if (url.pathname === '/api/v1/namespaces') return sendJSON(res, { namespaces: ['nefi-demo'] });
-    if (url.pathname === '/api/v1/agents') return sendJSON(res, { agents: [] });
+    if (url.pathname === '/api/v1/agents') return sendJSON(res, {
+      connected: 2, total: 2,
+      agents: [
+        { connected: true, node_name: 'worker-a', telemetry: {} },
+        { connected: true, node_name: 'worker-b', telemetry: { unavailable_capture_groups: ['sendto/recvfrom'] } },
+      ],
+    });
     return sendFile(res, url.pathname);
   });
   server.on('upgrade', (req, socket) => {
@@ -709,6 +715,14 @@ async function main() {
     await page.goto(`${baseURL}/topology?__nefi_test=1`, { waitUntil: 'networkidle' });
     await page.waitForTimeout(1500);
     await page.waitForFunction(() => window.__nefiTopologyTest?.summary?.().edges === 7, null, { timeout: 5000 });
+
+    const warning = page.getByText('부분 수집 · 1개 노드', { exact: true });
+    await warning.click();
+    const coverage = await page.locator('.coverage-info').innerText();
+    assert.match(coverage, /worker-b/);
+    assert.doesNotMatch(coverage, /worker-a/);
+    assert.match(coverage, /DNS.*sendto\/recvfrom/);
+    await warning.click();
 
     const bodyText = await page.locator('body').innerText();
     assert.match(bodyText, /4\s+metrics/);

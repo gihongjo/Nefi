@@ -403,8 +403,10 @@ type AgentTelemetry struct {
 	GrpcUprobeFailureReasons    map[string]uint64         `protobuf:"bytes,25,rep,name=grpc_uprobe_failure_reasons,json=grpcUprobeFailureReasons,proto3" json:"grpc_uprobe_failure_reasons,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	GrpcUprobeTargets           []*GRPCUprobeTargetStatus `protobuf:"bytes,26,rep,name=grpc_uprobe_targets,json=grpcUprobeTargets,proto3" json:"grpc_uprobe_targets,omitempty"`
 	GrpcUprobeTargetsTruncated  bool                      `protobuf:"varint,27,opt,name=grpc_uprobe_targets_truncated,json=grpcUprobeTargetsTruncated,proto3" json:"grpc_uprobe_targets_truncated,omitempty"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	// Requested capture groups that could not load or attach on this node.
+	UnavailableCaptureGroups []string `protobuf:"bytes,28,rep,name=unavailable_capture_groups,json=unavailableCaptureGroups,proto3" json:"unavailable_capture_groups,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *AgentTelemetry) Reset() {
@@ -626,6 +628,13 @@ func (x *AgentTelemetry) GetGrpcUprobeTargetsTruncated() bool {
 	return false
 }
 
+func (x *AgentTelemetry) GetUnavailableCaptureGroups() []string {
+	if x != nil {
+		return x.UnavailableCaptureGroups
+	}
+	return nil
+}
+
 type GRPCUprobeTargetStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// target is namespace/workload when Kubernetes metadata is available.
@@ -761,7 +770,7 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"remoteAddr\x1aE\n" +
 	"\x17SemanticAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\x8b\f\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xc9\f\n" +
 	"\x0eAgentTelemetry\x12\x1f\n" +
 	"\vevents_read\x18\x01 \x01(\x04R\n" +
 	"eventsRead\x12'\n" +
@@ -792,7 +801,8 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"\x19grpc_uprobe_retry_pending\x18\x18 \x01(\x04R\x16grpcUprobeRetryPending\x12t\n" +
 	"\x1bgrpc_uprobe_failure_reasons\x18\x19 \x03(\v25.nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntryR\x18grpcUprobeFailureReasons\x12O\n" +
 	"\x13grpc_uprobe_targets\x18\x1a \x03(\v2\x1f.nefi.v1.GRPCUprobeTargetStatusR\x11grpcUprobeTargets\x12A\n" +
-	"\x1dgrpc_uprobe_targets_truncated\x18\x1b \x01(\bR\x1agrpcUprobeTargetsTruncated\x1aK\n" +
+	"\x1dgrpc_uprobe_targets_truncated\x18\x1b \x01(\bR\x1agrpcUprobeTargetsTruncated\x12<\n" +
+	"\x1aunavailable_capture_groups\x18\x1c \x03(\tR\x18unavailableCaptureGroups\x1aK\n" +
 	"\x1dGrpcUprobeFailureReasonsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xa4\x01\n" +

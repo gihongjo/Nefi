@@ -1,0 +1,102 @@
+package ebpf
+
+import (
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	ciliumebpf "github.com/cilium/ebpf"
+)
+
+// Run against both committed objects in unprivileged CI. The fixed and
+// dynamic layouts must each select exactly one write path and account for
+// every other hook in the object.
+func TestCaptureCompatibilityMatrix(t *testing.T) {
+	for _, arch := range []string{"x86", "arm64"} {
+		spec, err := ciliumebpf.LoadCollectionSpec("nefitrace_" + arch + "_bpfel.o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ format, unused string }{
+			{"field:const char * buf;", "raw_syscalls/sys_enter"},
+			{"field:__data_loc char[] buf;", "syscalls/sys_enter_write"},
+		} {
+			t.Run(arch+"/"+tc.unused+"_unused", func(t *testing.T) {
+				hooks := map[string]bool{tc.unused: true}
+				for _, group := range captureGroups(writeHook([]byte(tc.format))) {
+					for _, hook := range group.hooks {
+						if hooks[hook] {
+							t.Fatalf("duplicate or unused hook selected: %s", hook)
+						}
+						hooks[hook] = true
+					}
+				}
+				for _, p := range spec.Programs {
+					hook := strings.TrimPrefix(p.SectionName, "tracepoint/")
+					if !hooks[hook] || p.Type != ciliumebpf.TracePoint {
+						t.Fatalf("unexpected program %s", p.SectionName)
+					}
+					delete(hooks, hook)
+				}
+				if len(hooks) != 0 {
+					t.Fatalf("missing hooks: %v", hooks)
+				}
+			})
+		}
+	}
+}
+
+type testClose func() error
+
+func (c testClose) Close() error { return c() }
+
+func TestCaptureGroupRollback(t *testing.T) {
+	for _, write := range []string{"syscalls/sys_enter_write", "raw_syscalls/sys_enter"} {
+		for _, group := range captureGroups(write) {
+			for _, fail := range group.hooks {
+				t.Run(write+"/"+fail, func(t *testing.T) {
+					var l Loader
+					var active int
+					// Simulate previous groups still tracing.
+					l.links = append(l.links, testClose(func() error { t.Fatal("closed unrelated link"); return nil }))
+					err := l.attachGroup(group, func(hook string) (io.Closer, error) {
+						if hook == fail {
+							return nil, errors.New("missing tracepoint")
+						}
+						active++
+						return testClose(func() error { active--; return nil }), nil
+					})
+					if active != 0 || len(l.links) != 1 {
+						t.Fatal("partial group still active")
+					}
+					switch group.name {
+					case "readv/writev", "sendmsg/recvmsg", "sendto/recvfrom":
+						if err != nil || !slices.Equal(l.UnavailableGroups(), []string{group.name}) {
+							t.Fatalf("incorrect degradation: %v %v", l.UnavailableGroups(), err)
+						}
+					default:
+						if err == nil || !strings.Contains(err.Error(), fail) {
+							t.Fatalf("required hook failure not reported: %v", err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestFailedDetachStopsCapture(t *testing.T) {
+	var l Loader
+	failed := errors.New("detach failed")
+	err := l.attachGroup(captureGroup{"readv/writev", []string{"enter", "exit"}}, func(hook string) (io.Closer, error) {
+		if hook == "enter" {
+			return testClose(func() error { return failed }), nil
+		}
+		return nil, errors.New("attach failed")
+	})
+	if !errors.Is(err, failed) {
+		t.Fatalf("unsafe partial group: %v", err)
+	}
+}

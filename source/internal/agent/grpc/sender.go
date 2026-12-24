@@ -34,6 +34,7 @@ type Sender struct {
 	serverAddr string
 	nodeName   string
 	ch         chan *nefiv1.TraceEvent
+	overflow   overflowQueue
 	done       chan struct{}
 	metrics    *agentmetrics.Counters
 }
@@ -73,6 +74,7 @@ func New(serverAddr, nodeName string, opts Options) *Sender {
 		serverAddr: serverAddr,
 		nodeName:   nodeName,
 		ch:         make(chan *nefiv1.TraceEvent, queueSize(opts)),
+		overflow:   overflowQueue{limit: overflowLimit},
 		done:       make(chan struct{}),
 		metrics:    opts.Metrics,
 	}
@@ -88,7 +90,7 @@ func queueSize(opts Options) int {
 }
 
 // Send는 DataEvent를 TraceEvent로 변환해 전송 큐에 넣는다.
-// 큐가 가득 차면 이벤트를 drop한다 (캡처 루프 블로킹 방지).
+// 기본 큐와 메모리 임시 보관 한도가 모두 소진되면 drop한다.
 func (s *Sender) Send(ev *model.DataEvent, namespace, podName, remoteNs, remotePod, remoteKind string) {
 	s.SendWithMetadata(ev, namespace, podName, remoteNs, remotePod, remoteKind, EventMetadata{})
 }
@@ -145,10 +147,9 @@ func (s *Sender) SendWithMetadata(ev *model.DataEvent, namespace, podName, remot
 		delete(proto.SemanticAttributes, "status")
 		delete(proto.SemanticAttributes, "status_code")
 	}
-	select {
-	case s.ch <- proto:
+	if s.enqueue(proto) {
 		s.metrics.IncEventsEnqueued()
-	default:
+	} else {
 		s.metrics.IncEventsDropped()
 	}
 }
@@ -174,10 +175,9 @@ func (s *Sender) SendConnHint(pid, fd uint32, namespace, podName string, remoteI
 		ConnDirection: connDirection,
 	}
 
-	select {
-	case s.ch <- proto:
+	if s.enqueue(proto) {
 		s.metrics.IncConnHintsEnqueued()
-	default:
+	} else {
 		s.metrics.IncConnHintsDropped()
 	}
 }
@@ -192,10 +192,9 @@ func (s *Sender) SendTelemetry(telemetry *nefiv1.AgentTelemetry) {
 		AgentTelemetry: telemetry,
 	}
 
-	select {
-	case s.ch <- proto:
+	if s.enqueue(proto) {
 		s.metrics.IncTelemetryEnqueued()
-	default:
+	} else {
 		s.metrics.IncTelemetryDropped()
 	}
 }
@@ -263,20 +262,16 @@ func (s *Sender) stream() (connected bool, err error) {
 	connected = true
 
 	for {
-		select {
-		case <-s.done:
+		ev := s.next()
+		if ev == nil {
 			_, err := st.CloseAndRecv()
 			return connected, err
-		case ev, ok := <-s.ch:
-			if !ok {
-				return connected, nil
-			}
-			if err := st.Send(ev); err != nil {
-				s.recordDropped(ev)
-				return connected, err
-			}
-			s.recordSent(ev)
 		}
+		if err := st.Send(ev); err != nil {
+			s.recordDropped(ev)
+			return connected, err
+		}
+		s.recordSent(ev)
 	}
 }
 

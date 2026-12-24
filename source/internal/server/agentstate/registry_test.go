@@ -104,6 +104,7 @@ func TestRegistryRecordsTelemetry(t *testing.T) {
 			},
 		},
 		GrpcUprobeTargetsTruncated: true,
+		UnavailableCaptureGroups:   []string{"sendto/recvfrom"},
 	})
 
 	agents := r.Snapshot()
@@ -140,6 +141,9 @@ func TestRegistryRecordsTelemetry(t *testing.T) {
 	target := agents[0].Telemetry.GRPCUprobeTargets[0]
 	if target.Target != "nefi-demo/grpcbin" || target.Status != "retry_pending" || target.Reason != "stripped_binary" || target.Attempts != 2 || target.NextRetryUnix != 999 {
 		t.Fatalf("grpc target status: %#v", target)
+	}
+	if got := agents[0].Telemetry.UnavailableCaptureGroups; len(got) != 1 || got[0] != "sendto/recvfrom" {
+		t.Fatalf("missing partial capture status: %v", got)
 	}
 	if !agents[0].Telemetry.GRPCUprobeTargetsTruncated {
 		t.Fatalf("grpc target status should preserve truncated flag")

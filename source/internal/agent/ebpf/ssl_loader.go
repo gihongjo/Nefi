@@ -43,6 +43,7 @@ package ebpf
 import (
 	"bufio"
 	"debug/elf"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -132,7 +133,7 @@ func (s *SSLLoader) ReplaceAllowedPIDs(pids []uint32) error {
 		if _, ok := desired[pid]; ok {
 			continue
 		}
-		if err := s.objs.AllowedPids.Delete(pid); err != nil {
+		if err := s.objs.AllowedPids.Delete(pid); err != nil && !errors.Is(err, ciliumebpf.ErrKeyNotExist) {
 			return fmt.Errorf("deleting stale TLS allowed pid %d: %w", pid, err)
 		}
 		changed[pid] = struct{}{}
@@ -172,7 +173,7 @@ func purgeSSLEndpoints(m *ciliumebpf.Map, pids map[uint32]struct{}) error {
 		if _, ok := pids[pid]; !ok {
 			continue
 		}
-		if err := m.Delete(key); err != nil {
+		if err := m.Delete(key); err != nil && !errors.Is(err, ciliumebpf.ErrKeyNotExist) {
 			return fmt.Errorf("deleting stale TLS endpoint cache for pid %d: %w", pid, err)
 		}
 	}
@@ -202,7 +203,7 @@ func purgeSSLConnFDs(m *ciliumebpf.Map, pids map[uint32]struct{}) error {
 		if _, ok := pids[key.Pid]; !ok {
 			continue
 		}
-		if err := m.Delete(key); err != nil {
+		if err := m.Delete(key); err != nil && !errors.Is(err, ciliumebpf.ErrKeyNotExist) {
 			return fmt.Errorf("deleting stale TLS fd cache for pid %d: %w", key.Pid, err)
 		}
 	}
