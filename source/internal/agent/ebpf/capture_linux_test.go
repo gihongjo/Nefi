@@ -16,6 +16,7 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/gihongjo/nefi/internal/model"
+	"golang.org/x/net/http2/hpack"
 	"golang.org/x/sys/unix"
 )
 
@@ -192,6 +193,76 @@ func liveCapture(t *testing.T, partial bool) {
 	if !partial && os.Getenv("NEFI_TEST_BURST") == "1" {
 		t.Run("burst", func(t *testing.T) { liveBurst(t, l, client, server, request) })
 	}
+	if !partial {
+		liveUprobeRecords(t, l, ssl, grpc)
+	}
+}
+
+// Match the Go register ABI at the two write entry points without probing
+// any application. The noinline calls keep actual uprobe targets in the ELF.
+//
+//go:noinline
+func fixtureTLSWrite(_ uintptr, data []byte) { runtime.KeepAlive(data) }
+
+//go:noinline
+func fixtureWriteHeader(_ uintptr, stream uint32, end bool, fields []hpack.HeaderField) {
+	runtime.KeepAlive(fields)
+}
+
+func liveUprobeRecords(t *testing.T, l *Loader, ssl *SSLLoader, grpc *GRPCLoader) {
+	pid := os.Getpid()
+	if err := grpc.ReplaceAllowedPIDs([]uint32{uint32(pid)}); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := link.OpenExecutable("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for symbol, prog := range map[string]*ciliumebpf.Program{
+		"fixtureTLSWrite":    ssl.objs.UprobeGoTlsWriteEntry,
+		"fixtureWriteHeader": grpc.objs.ProbeLoopyWriterWriteHeader,
+	} {
+		probe, err := exe.Uprobe("github.com/gihongjo/nefi/internal/agent/ebpf."+symbol, prog, &link.UprobeOptions{PID: pid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+	}
+	var rec EventRecord
+	check := func(proto model.Protocol, fd uint32, want []byte) {
+		t.Helper()
+		l.reader.SetDeadline(time.Now().Add(2 * time.Second))
+		if err := l.ReadInto(&rec); err != nil {
+			t.Fatal(err)
+		}
+		e := &rec.Event
+		if e.PID != uint32(pid) || e.Protocol != proto || e.FD != fd || int(e.MsgSize) != len(want) ||
+			!slices.Equal(e.Payload(), want[:min(len(want), model.MaxMsgSize)]) {
+			t.Fatalf("unexpected %s uprobe record: protocol=%v size=%d", proto, e.Protocol, e.MsgSize)
+		}
+	}
+	page := os.Getpagesize()
+	area, err := unix.Mmap(-1, 0, 3*page, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Munmap(area)
+	if err := unix.Mprotect(area[2*page:], unix.PROT_NONE); err != nil {
+		t.Fatal(err)
+	}
+	for i := range area[:2*page] {
+		area[i] = byte(i*17 + 1)
+	}
+	for _, size := range []int{4097, 4096, 4095, 100, 1} {
+		data := area[2*page-size : 2*page]
+		fixtureTLSWrite(1, data)
+		check(model.ProtoTLS, 0, data)
+	}
+	fixtureWriteHeader(1, 7, true, []hpack.HeaderField{
+		{Name: ":path", Value: "/fixture/Call"}, {Name: "grpc-status", Value: "0"},
+	})
+	check(model.ProtoGRPCHeader, 7, []byte(":path\x00/fixture/Call\x00"))
+	check(model.ProtoGRPCHeader, 7, []byte("grpc-status\x000\x00"))
 }
 
 // Isolate kernel submission and packed decoding from enrichment and gRPC.
