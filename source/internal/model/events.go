@@ -14,11 +14,13 @@
 //
 // 흐름:
 //
-//	커널 BPF → ringbuf에 data_event_t(4160 bytes) 저장
+//	커널 BPF → 기본 ringbuf에 data_event_t(64~4160 bytes) 저장
 //	→ loader.go가 binary.LittleEndian으로 읽음
 //	→ DataEvent 구조체로 변환
 //	→ main.go에서 출력
 package model
+
+import "encoding/binary"
 
 const MaxMsgSize = 4096
 
@@ -95,7 +97,7 @@ func (m MsgType) String() string {
 //
 //	u64 timestamp_ns  u32 pid  u32 fd  u32 msg_size
 //	u8 direction  u8 protocol  u8 msg_type  char comm[16]
-//	u32 remote_ip  u16 remote_port  u16 _pad
+//	u32 remote_ip  u16 remote_port  u16 capture
 //	u8 remote_family  u8 remote_addr[16]  char msg[4096]
 type DataEvent struct {
 	TimestampNs  uint64
@@ -106,9 +108,9 @@ type DataEvent struct {
 	Protocol     Protocol
 	MsgType      MsgType
 	Comm         [16]byte
-	RemoteIP     uint32  // host byte order; 0 if unknown
-	RemotePort   uint16  // host byte order; 0 if unknown
-	Pad_         [2]byte // padding; exported because encoding/binary cannot set unexported fields
+	RemoteIP     uint32 // host byte order; 0 if unknown
+	RemotePort   uint16 // host byte order; 0 if unknown
+	Capture      uint16
 	RemoteFamily uint8
 	RemoteAddr   [16]byte // network byte order; first 4 bytes for IPv4
 	Msg          [MaxMsgSize]byte
@@ -124,13 +126,38 @@ func (e *DataEvent) CommString() string {
 	return string(e.Comm[:])
 }
 
-// Payload returns the captured message bytes (up to MsgSize).
-func (e *DataEvent) Payload() []byte {
-	n := e.MsgSize
-	if n > MaxMsgSize {
-		n = MaxMsgSize
+const (
+	CaptureInline uint16 = iota
+	CaptureOmitted
+	CaptureBodyID
+)
+
+// RecordBytes is the tail length on the main ring, not the I/O size.
+func RecordBytes(size uint32, capture uint16) uint32 {
+	switch capture {
+	case CaptureOmitted:
+		return 0
+	case CaptureBodyID:
+		return 8
+	default:
+		return min(size, MaxMsgSize)
 	}
-	return e.Msg[:n]
+}
+
+// BodyID links a detached continuation to the optional, best-effort ring.
+func (e *DataEvent) BodyID() (uint64, bool) {
+	if e.Capture != CaptureBodyID {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint64(e.Msg[:]), true
+}
+
+// Payload never exposes a correlation ID or a previous record's bytes.
+func (e *DataEvent) Payload() []byte {
+	if e.Capture != CaptureInline {
+		return nil
+	}
+	return e.Msg[:min(e.MsgSize, MaxMsgSize)]
 }
 
 // DirectionString returns "SEND" or "RECV".

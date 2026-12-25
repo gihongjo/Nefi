@@ -405,8 +405,14 @@ type AgentTelemetry struct {
 	GrpcUprobeTargetsTruncated  bool                      `protobuf:"varint,27,opt,name=grpc_uprobe_targets_truncated,json=grpcUprobeTargetsTruncated,proto3" json:"grpc_uprobe_targets_truncated,omitempty"`
 	// Requested capture groups that could not load or attach on this node.
 	UnavailableCaptureGroups []string `protobuf:"bytes,28,rep,name=unavailable_capture_groups,json=unavailableCaptureGroups,proto3" json:"unavailable_capture_groups,omitempty"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// Detached HTTP/1 continuations. These do not count as extra trace events.
+	HttpBodyRingMib   uint32 `protobuf:"varint,29,opt,name=http_body_ring_mib,json=httpBodyRingMib,proto3" json:"http_body_ring_mib,omitempty"`
+	HttpBodyOmitted   uint64 `protobuf:"varint,30,opt,name=http_body_omitted,json=httpBodyOmitted,proto3" json:"http_body_omitted,omitempty"`
+	HttpBodySubmitted uint64 `protobuf:"varint,31,opt,name=http_body_submitted,json=httpBodySubmitted,proto3" json:"http_body_submitted,omitempty"`
+	HttpBodyDropped   uint64 `protobuf:"varint,32,opt,name=http_body_dropped,json=httpBodyDropped,proto3" json:"http_body_dropped,omitempty"`
+	HttpBodyRead      uint64 `protobuf:"varint,33,opt,name=http_body_read,json=httpBodyRead,proto3" json:"http_body_read,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AgentTelemetry) Reset() {
@@ -635,6 +641,41 @@ func (x *AgentTelemetry) GetUnavailableCaptureGroups() []string {
 	return nil
 }
 
+func (x *AgentTelemetry) GetHttpBodyRingMib() uint32 {
+	if x != nil {
+		return x.HttpBodyRingMib
+	}
+	return 0
+}
+
+func (x *AgentTelemetry) GetHttpBodyOmitted() uint64 {
+	if x != nil {
+		return x.HttpBodyOmitted
+	}
+	return 0
+}
+
+func (x *AgentTelemetry) GetHttpBodySubmitted() uint64 {
+	if x != nil {
+		return x.HttpBodySubmitted
+	}
+	return 0
+}
+
+func (x *AgentTelemetry) GetHttpBodyDropped() uint64 {
+	if x != nil {
+		return x.HttpBodyDropped
+	}
+	return 0
+}
+
+func (x *AgentTelemetry) GetHttpBodyRead() uint64 {
+	if x != nil {
+		return x.HttpBodyRead
+	}
+	return 0
+}
+
 type GRPCUprobeTargetStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// target is namespace/workload when Kubernetes metadata is available.
@@ -770,7 +811,7 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"remoteAddr\x1aE\n" +
 	"\x17SemanticAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xc9\f\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xa4\x0e\n" +
 	"\x0eAgentTelemetry\x12\x1f\n" +
 	"\vevents_read\x18\x01 \x01(\x04R\n" +
 	"eventsRead\x12'\n" +
@@ -802,7 +843,12 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"\x1bgrpc_uprobe_failure_reasons\x18\x19 \x03(\v25.nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntryR\x18grpcUprobeFailureReasons\x12O\n" +
 	"\x13grpc_uprobe_targets\x18\x1a \x03(\v2\x1f.nefi.v1.GRPCUprobeTargetStatusR\x11grpcUprobeTargets\x12A\n" +
 	"\x1dgrpc_uprobe_targets_truncated\x18\x1b \x01(\bR\x1agrpcUprobeTargetsTruncated\x12<\n" +
-	"\x1aunavailable_capture_groups\x18\x1c \x03(\tR\x18unavailableCaptureGroups\x1aK\n" +
+	"\x1aunavailable_capture_groups\x18\x1c \x03(\tR\x18unavailableCaptureGroups\x12+\n" +
+	"\x12http_body_ring_mib\x18\x1d \x01(\rR\x0fhttpBodyRingMib\x12*\n" +
+	"\x11http_body_omitted\x18\x1e \x01(\x04R\x0fhttpBodyOmitted\x12.\n" +
+	"\x13http_body_submitted\x18\x1f \x01(\x04R\x11httpBodySubmitted\x12*\n" +
+	"\x11http_body_dropped\x18  \x01(\x04R\x0fhttpBodyDropped\x12$\n" +
+	"\x0ehttp_body_read\x18! \x01(\x04R\fhttpBodyRead\x1aK\n" +
 	"\x1dGrpcUprobeFailureReasonsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xa4\x01\n" +

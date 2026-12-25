@@ -85,6 +85,10 @@ func TestRegistryRecordsTelemetry(t *testing.T) {
 		CreatedAtUnix:               456,
 		BpfMainEventsSubmitted:      11,
 		BpfMainRingbufReserveFailed: 1,
+		HttpBodyRingMib:             8,
+		HttpBodySubmitted:           10,
+		HttpBodyDropped:             2,
+		HttpBodyRead:                9,
 		BpfGrpcEventsSubmitted:      5,
 		BpfGrpcRingbufReserveFailed: 2,
 		BpfStatsLastError:           "stats read failed",
@@ -122,6 +126,9 @@ func TestRegistryRecordsTelemetry(t *testing.T) {
 	}
 	if agents[0].Telemetry.ResolverLastError != "temporary error" {
 		t.Fatalf("resolver error: got %q", agents[0].Telemetry.ResolverLastError)
+	}
+	if v := agents[0].Telemetry; v.HTTPBodyRingMiB != 8 || v.HTTPBodySubmitted != 10 || v.HTTPBodyDropped != 2 || v.HTTPBodyRead != 9 || v.BPFMainRingbufReserveFailed != 1 {
+		t.Fatal("lost or conflated HTTP body telemetry")
 	}
 	if agents[0].Telemetry.BPFMainEventsSubmitted != 11 || agents[0].Telemetry.BPFGRPCRingbufReserveFailed != 2 {
 		t.Fatalf("bpf stats: %#v", agents[0].Telemetry)

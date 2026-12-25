@@ -23,6 +23,11 @@ type BPFStatsSnapshot struct {
 	GRPCRingbufReserveFailed uint64
 	SSLEventsSubmitted       uint64
 	SSLRingbufReserveFailed  uint64
+	BodyRingMiB              uint32
+	BodyOmitted              uint64
+	BodySubmitted            uint64
+	BodyDropped              uint64
+	BodyRead                 uint64
 }
 
 func readBPFStats(m *ciliumebpf.Map) (BPFStatsSnapshot, error) {

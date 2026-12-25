@@ -13,9 +13,11 @@
     'sendmsg/recvmsg': '메시지 단위로 주고받는 통신',
     'sendto/recvfrom': 'DNS 등 일부 UDP·소켓 통신',
     'grpc-uprobe': 'Go gRPC 헤더',
-    'tls-uprobe': 'TLS 암호화 전후 통신'
+    'tls-uprobe': 'TLS 암호화 전후 통신',
+    'http-body': 'HTTP 본문 선택 수집'
   };
-  const partial = $derived(agents.filter(a => a.connected && a.telemetry?.unavailable_capture_groups?.length));
+  const partial = $derived(agents.filter(a => a.connected &&
+    (a.telemetry?.unavailable_capture_groups?.length || a.telemetry?.http_body_dropped)));
 
   async function load() {
     try {
@@ -88,7 +90,10 @@
       const t = a.telemetry;
       const base = `${a.connected ? 'connected' : 'disconnected'} ${a.node_name || a.peer_addr || a.id}`;
       if (!t) return `${base} (${a.received || 0} received)`;
-      const missing = t.unavailable_capture_groups?.length ? ` DEGRADED: ${t.unavailable_capture_groups.join(', ')}` : '';
+      const body = t.http_body_ring_mib
+        ? ` body=${t.http_body_ring_mib}MiB submitted=${t.http_body_submitted} read=${t.http_body_read} dropped=${t.http_body_dropped}`
+        : ` body_omitted=${t.http_body_omitted || 0}`;
+      const missing = (t.unavailable_capture_groups?.length ? ` DEGRADED: ${t.unavailable_capture_groups.join(', ')}` : '') + body;
       const resolver = t.resolver_last_error ? ` resolver_error=${t.resolver_last_error}` : '';
       const bpfError = t.bpf_stats_last_error ? ` bpf_error=${t.bpf_stats_last_error}` : '';
       const bpfByLoader = `main=${t.bpf_main_events_submitted || 0}/${t.bpf_main_ringbuf_reserve_failed || 0} grpc=${t.bpf_grpc_events_submitted || 0}/${t.bpf_grpc_ringbuf_reserve_failed || 0} ssl=${t.bpf_ssl_events_submitted || 0}/${t.bpf_ssl_ringbuf_reserve_failed || 0}`;
@@ -124,7 +129,10 @@
       <strong>아래 통신은 누락될 수 있습니다.</strong>
       {#each partial as a}
         <p>{a.node_name || a.peer_addr || a.id}</p>
-        {#each a.telemetry.unavailable_capture_groups as group}
+        {#if a.telemetry.http_body_dropped}
+          <div>HTTP 본문 누락 누계 {a.telemetry.http_body_dropped}건 · 기본 이벤트 손실과 별도</div>
+        {/if}
+        {#each a.telemetry.unavailable_capture_groups ?? [] as group}
           <div>{coverage[group] ?? '선택 수집 기능'} <code>{group}</code></div>
         {/each}
       {/each}

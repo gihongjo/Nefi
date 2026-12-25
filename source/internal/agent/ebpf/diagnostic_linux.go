@@ -10,9 +10,9 @@ import (
 
 // NewDiagnosticLoader only changes the private fixture's ring. Zero tests the
 // embedded production size; an explicit size is for controlled comparisons.
-func NewDiagnosticLoader(mib int) (*Loader, error) {
+func NewDiagnosticLoader(mib int, opts CaptureOptions) (*Loader, error) {
 	if mib == 0 {
-		return New()
+		return NewWithCapture(opts)
 	}
 	if mib != 4 && mib != 8 {
 		return nil, fmt.Errorf("invalid diagnostic ring size: %d MiB", mib)
@@ -22,7 +22,7 @@ func NewDiagnosticLoader(mib int) (*Loader, error) {
 		return nil, err
 	}
 	spec.Maps["events"].MaxEntries = uint32(mib) << 20
-	return newLoader(spec)
+	return loadWithCapture(spec, opts)
 }
 
 // DiagnosticReader is the sole reader of the fixture's private ring.

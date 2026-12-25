@@ -27,6 +27,18 @@ support/scripts/ci/test-protocol-registry-drift.sh
 echo "[ci] BPF protocol inference invariants"
 python3 - <<'PY'
 from pathlib import Path
+import re
+
+# A newly supported method must never disappear on a pinned HTTP/1 socket.
+parser = Path("source/internal/semantic/httpparse/parse.go").read_text()
+methods = re.search(r'var httpMethods = \[\]string\{([^}]+)\}', parser)
+if not methods:
+    raise SystemExit("unable to check HTTP/1 capture prefixes")
+prefixes = set(re.findall(r'"([^"]+)"', methods[1])) | {"HTTP/"}
+body = Path("source/bpf/include/nefi_http_body.h").read_text()
+missing = prefixes - set(re.findall(r'START\("([^"]+)"\)', body))
+if missing:
+    raise SystemExit(f"HTTP/1 header candidates missing from BPF: {sorted(missing)}")
 
 src = Path("source/bpf/nefi_trace.c").read_text(encoding="utf-8")
 required = [

@@ -7,6 +7,7 @@ import (
 
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
 	"github.com/gihongjo/nefi/internal/model"
+	"google.golang.org/protobuf/proto"
 )
 
 func observationEvent() *nefiv1.TraceEvent {
@@ -85,9 +86,9 @@ func TestObservationDirections(t *testing.T) {
 				client.Direction = 1
 			}
 			a.record(client)
-			broker := *client
+			broker := proto.Clone(client).(*nefiv1.TraceEvent)
 			broker.PodName, broker.RemotePod, broker.Direction = "broker", "client", 1-client.Direction
-			a.record(&broker)
+			a.record(broker)
 			edges := a.SnapshotEdges(60)
 			if len(edges) != 1 || edges[EdgeKey{"demo/client", "demo/broker"}].ObservedCount != 2 {
 				t.Fatalf("mirrored observation direction: %+v", edges)

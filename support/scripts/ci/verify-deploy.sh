@@ -298,6 +298,13 @@ require_agent_settings() {
   require_text "$file" '--tls-uprobe-targets=' "agent TLS uprobe fail-closed target arg"
   require_text "$file" '--dangerously-enable-gotls-uprobe=false' "agent Go TLS uprobe disabled arg"
   require_text "$file" '--log-payload=false' "agent payload logging disabled arg"
+  require_text "$file" '--http-body=$(NEFI_HTTP_BODY)' "agent HTTP body capture arg"
+  require_text "$file" '--http-body-ring-mib=$(NEFI_HTTP_BODY_RING_MIB)' "agent HTTP body ring size arg"
+  require_bool "$(extract_config_value "$file" http_body)" "http_body"
+  case "$(extract_config_value "$file" http_body_ring_mib)" in
+    1|2|4|8|16|32) ;;
+    *) echo "invalid http_body_ring_mib" >&2; exit 1 ;;
+  esac
   reject_text "$file" '--server-addr=nefi-server.nefi.svc.cluster.local:9090' "agent connection to HTTP/UI service"
   reject_text "$file" '--send-payload' "agent raw payload forwarding arg"
 

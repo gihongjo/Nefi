@@ -9,6 +9,8 @@ data:
   exclude_namespaces: kube-system,kube-public,kube-node-lease,nefi,calico-system,tigera-operator
   deny_processes: calico*,kubelet,containerd,containerd-shim*,dockerd,etcd,kube-proxy,coredns,kube-apiserver,kube-controller-manager,kube-scheduler
   allowed_pid_refresh_interval: 10s
+  http_body: "false"
+  http_body_ring_mib: "8"
   grpc_uprobe_scan_interval: 5s
   conn_scan_interval: 30s
   sender_queue_size: "512"
@@ -99,6 +101,8 @@ spec:
             - --enable-socket-seed=true
             - --log-events=false
             - --log-payload=false
+            - --http-body=$(NEFI_HTTP_BODY)
+            - --http-body-ring-mib=$(NEFI_HTTP_BODY_RING_MIB)
             # Semantic HTTP/HTTP2/gRPC metadata is generated agent-side.
             # Raw payload forwarding stays disabled by the binary default.
           securityContext:
@@ -126,6 +130,16 @@ spec:
                 configMapKeyRef:
                   name: nefi-agent-config
                   key: deny_processes
+            - name: NEFI_HTTP_BODY
+              valueFrom:
+                configMapKeyRef:
+                  name: nefi-agent-config
+                  key: http_body
+            - name: NEFI_HTTP_BODY_RING_MIB
+              valueFrom:
+                configMapKeyRef:
+                  name: nefi-agent-config
+                  key: http_body_ring_mib
             - name: NEFI_ALLOWED_PID_REFRESH_INTERVAL
               valueFrom:
                 configMapKeyRef:

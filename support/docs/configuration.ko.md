@@ -201,6 +201,8 @@ agent ConfigMap:
 | Key | Flag | 기본값 | 조정 기준 |
 | --- | --- | --- | --- |
 | `allowed_pid_refresh_interval` | `--allowed-pid-refresh-interval` | `10s` | 새 Pod 또는 short-lived child 반영이 늦으면 낮춘다. 너무 낮추면 `/proc` scan 부담이 늘 수 있다. |
+| `http_body` | `--http-body` | `false` | [HTTP/1 대형 연속 조각](http-dual-ring.ko.md)을 별도 로컬 링에서 수집한다. 헤더와 같이 온 본문 등은 OFF에서도 일부 읽는다. 전체 본문 재조립·저장·전송은 하지 않는다. `--log-payload`와 동시 사용 불가. |
+| `http_body_ring_mib` | `--http-body-ring-mib` | `8` | ON에서만 할당한다. 1·2·4·8·16·32MiB 중 선택. 변경 후 Agent 재시작 필요. |
 | `grpc_uprobe_scan_interval` | `--grpc-uprobe-scan-interval` | `5s` | opt-in gRPC workload가 많아 scanner CPU가 보이면 늘린다. 늘리면 attach 반영이 늦어진다. |
 | `conn_scan_interval` | `--conn-scan-interval` | `30s` | TCP-only edge freshness와 scan 부담의 균형값이다. 늘리면 TCP hint edge 갱신이 늦어진다. |
 | `sender_queue_size` | `--sender-queue-size` | `512` | 기본 전송 채널 항목 수. 가득 차면 별도로 최대 4MiB까지 정제된 메타데이터를 임시 보관한 뒤 순서대로 전송한다. |

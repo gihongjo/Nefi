@@ -65,6 +65,7 @@ func TestDecodePackedEvent(t *testing.T) {
 	for i := range data {
 		data[i] = byte(i*13 + 7)
 	}
+	clear(data[45:47])
 	for _, size := range []int{model.MaxMsgSize + 90, model.MaxMsgSize, 4095, 100, 3, 0} {
 		binary.LittleEndian.PutUint32(data[16:], uint32(size))
 		end := 64 + min(size, model.MaxMsgSize)

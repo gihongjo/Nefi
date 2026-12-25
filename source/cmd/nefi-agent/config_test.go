@@ -28,6 +28,27 @@ func parseConfigForTest(t *testing.T, args ...string) agentConfig {
 	return parseConfig()
 }
 
+func TestHTTPBodyConfig(t *testing.T) {
+	if opts := parseConfigForTest(t).captureOptions(); opts.BodyRingMiB != 0 || opts.ForceInline {
+		t.Fatal("default capture must not allocate the body ring")
+	}
+	cfg := parseConfigForTest(t, "--http-body")
+	if cfg.captureOptions().BodyRingMiB != 8 {
+		t.Fatal("expected 8 MiB when enabled")
+	}
+	for _, n := range []int{-1, 0, 3, 64} {
+		cfg.httpBodyRingMiB = n
+		if validateAgentConfig(cfg) == nil {
+			t.Fatalf("accepted %d MiB", n)
+		}
+	}
+	t.Setenv(unsafeLogPayloadEnv, "1")
+	cfg.httpBodyRingMiB, cfg.logPayload = 8, true
+	if validateAgentConfig(cfg) == nil {
+		t.Fatal("accepted ambiguous capture mode")
+	}
+}
+
 func TestParseConfigOperationalTuningFlags(t *testing.T) {
 	cfg := parseConfigForTest(t,
 		"--allowed-pid-refresh-interval=12s",

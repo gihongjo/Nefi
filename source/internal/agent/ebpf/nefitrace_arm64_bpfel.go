@@ -21,6 +21,13 @@ type nefiTraceArgsT struct {
 	SegmentLen uint32
 }
 
+type nefiTraceBodyStatsT struct {
+	Sequence  uint64
+	Omitted   uint64
+	Submitted uint64
+	Dropped   uint64
+}
+
 type nefiTraceConnInfoT struct {
 	RemoteIp     uint32
 	RemotePort   uint16
@@ -114,6 +121,8 @@ type nefiTraceMapSpecs struct {
 	ActiveSendArgs     *ebpf.MapSpec `ebpf:"active_send_args"`
 	AllowedCgroups     *ebpf.MapSpec `ebpf:"allowed_cgroups"`
 	AllowedPids        *ebpf.MapSpec `ebpf:"allowed_pids"`
+	BodyRings          *ebpf.MapSpec `ebpf:"body_rings"`
+	BodyStats          *ebpf.MapSpec `ebpf:"body_stats"`
 	ConnInfo           *ebpf.MapSpec `ebpf:"conn_info"`
 	ConnState          *ebpf.MapSpec `ebpf:"conn_state"`
 	EventScratch       *ebpf.MapSpec `ebpf:"event_scratch"`
@@ -154,6 +163,8 @@ type nefiTraceMaps struct {
 	ActiveSendArgs     *ebpf.Map `ebpf:"active_send_args"`
 	AllowedCgroups     *ebpf.Map `ebpf:"allowed_cgroups"`
 	AllowedPids        *ebpf.Map `ebpf:"allowed_pids"`
+	BodyRings          *ebpf.Map `ebpf:"body_rings"`
+	BodyStats          *ebpf.Map `ebpf:"body_stats"`
 	ConnInfo           *ebpf.Map `ebpf:"conn_info"`
 	ConnState          *ebpf.Map `ebpf:"conn_state"`
 	EventScratch       *ebpf.Map `ebpf:"event_scratch"`
@@ -170,6 +181,8 @@ func (m *nefiTraceMaps) Close() error {
 		m.ActiveSendArgs,
 		m.AllowedCgroups,
 		m.AllowedPids,
+		m.BodyRings,
+		m.BodyStats,
 		m.ConnInfo,
 		m.ConnState,
 		m.EventScratch,

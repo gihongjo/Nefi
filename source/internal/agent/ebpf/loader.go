@@ -57,6 +57,8 @@ type Loader struct {
 	peak        atomic.Uint64
 	pressureAt  uint32
 	pressure    atomic.Uint64
+	forceInline bool
+	body        *bodyReader
 }
 
 // UnavailableGroups is fixed before capture starts.
@@ -66,14 +68,21 @@ func (l *Loader) UnavailableGroups() []string {
 
 // New loads the BPF objects, attaches tracepoints, and opens the ring buffer.
 func New() (*Loader, error) {
+	return NewWithCapture(CaptureOptions{})
+}
+
+func NewWithCapture(opts CaptureOptions) (*Loader, error) {
 	spec, err := loadNefiTrace()
 	if err != nil {
 		return nil, err
 	}
-	return newLoader(spec)
+	return loadWithCapture(spec, opts)
 }
 
-func newLoader(spec *ciliumebpf.CollectionSpec) (*Loader, error) {
+func loadWithCapture(spec *ciliumebpf.CollectionSpec, opts CaptureOptions) (*Loader, error) {
+	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
 	logKernelCapabilities()
 	kernelTypes, err := forkKernelTypes()
 	if err != nil {
@@ -83,7 +92,7 @@ func newLoader(spec *ciliumebpf.CollectionSpec) (*Loader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading sys_enter_write format: %w", err)
 	}
-	l := new(Loader)
+	l := &Loader{forceInline: opts.ForceInline}
 	if err := l.loadGroups(spec, writeHook(format), ciliumebpf.ProgramOptions{KernelTypes: kernelTypes}); err != nil {
 		l.Close()
 		return nil, err
@@ -96,6 +105,11 @@ func newLoader(spec *ciliumebpf.CollectionSpec) (*Loader, error) {
 	}
 	l.reader = reader
 	l.pressureAt = uint32(reader.BufferSize() / 4 * 3)
+	if opts.BodyRingMiB != 0 {
+		if err := l.startBodyReader(opts.BodyRingMiB); err != nil {
+			l.disableGroup("http-body", err)
+		}
+	}
 
 	return l, nil
 }
@@ -136,14 +150,14 @@ func (l *Loader) observeBacklog(rec *ringbuf.Record, event *model.DataEvent) {
 		// Count only records read at >=75% occupancy. Publish both counts
 		// together so a telemetry reset cannot split a record across windows.
 		delta := uint64(1)
-		if event.Protocol == model.ProtoHTTP && event.MsgSize >= model.MaxMsgSize {
+		if event.Protocol == model.ProtoHTTP && len(event.Payload()) == model.MaxMsgSize {
 			delta += 1 << 32
 		}
 		l.pressure.Add(delta)
 	}
 	if used > uint32(l.peak.Load()>>32) {
 		// Publish one consistent sample, not a pointer to the reused event.
-		l.peak.Store(uint64(used)<<32 | uint64(event.Protocol)<<24 | uint64(min(event.MsgSize, model.MaxMsgSize)))
+		l.peak.Store(uint64(used)<<32 | uint64(event.Protocol)<<24 | uint64(len(event.Payload())))
 	}
 }
 
@@ -185,12 +199,17 @@ func decodeEvent(e *model.DataEvent, b []byte) error {
 		return fmt.Errorf("unexpected data_event_t size: %d", len(b))
 	}
 	size := binary.LittleEndian.Uint32(b[16:])
-	n := min(size, model.MaxMsgSize)
+	capture := binary.LittleEndian.Uint16(b[45:])
+	if capture != model.CaptureInline && (capture > model.CaptureBodyID || size < model.MaxMsgSize ||
+		model.Protocol(b[21]) != model.ProtoHTTP || model.MsgType(b[22]) != model.MsgUnknown) {
+		return fmt.Errorf("invalid continuation: capture=%d protocol=%d msg_size=%d", capture, b[21], size)
+	}
+	n := model.RecordBytes(size, capture)
 	if len(b) != header+int(n) {
 		return fmt.Errorf("event size %d inconsistent with msg_size %d", len(b), size)
 	}
 	// Erase only the previously populated tail on a long-to-short transition.
-	if prev := min(e.MsgSize, model.MaxMsgSize); prev > n {
+	if prev := model.RecordBytes(e.MsgSize, e.Capture); prev > n {
 		clear(e.Msg[n:prev])
 	}
 	e.TimestampNs = binary.LittleEndian.Uint64(b)
@@ -203,7 +222,7 @@ func decodeEvent(e *model.DataEvent, b []byte) error {
 	copy(e.Comm[:], b[23:39])
 	e.RemoteIP = binary.LittleEndian.Uint32(b[39:])
 	e.RemotePort = binary.LittleEndian.Uint16(b[43:])
-	copy(e.Pad_[:], b[45:47])
+	e.Capture = capture
 	e.RemoteFamily = b[47]
 	copy(e.RemoteAddr[:], b[48:header])
 	copy(e.Msg[:], b[header:])
@@ -237,7 +256,11 @@ func (l *Loader) BPFStats() (BPFStatsSnapshot, error) {
 	if l == nil {
 		return BPFStatsSnapshot{}, nil
 	}
-	return readBPFStats(l.objs.EventStats)
+	s, err := readBPFStats(l.objs.EventStats)
+	if err == nil {
+		err = l.readBodyStats(&s)
+	}
+	return s, err
 }
 
 func replaceAllowedPIDs(m *ciliumebpf.Map, pids []uint32) error {
@@ -301,13 +324,17 @@ func replaceAllowedCgroups(m *ciliumebpf.Map, cgroups []uint64) error {
 	return nil
 }
 
-func replaceEnabledProtocols(m *ciliumebpf.Map, protocols []model.Protocol) error {
+// ReplaceEnabledProtocols reconciles the main tracepoint BPF protocol allowlist.
+func (l *Loader) ReplaceEnabledProtocols(protocols []model.Protocol) error {
 	mask, err := model.ProtocolEnableMask(protocols)
 	if err != nil {
 		return err
 	}
 	key := uint32(0)
-	if err := m.Put(key, mask); err != nil {
+	if l.forceInline && mask != 0 {
+		mask |= 1 // HTTP_FORCE_INLINE: bit zero is reserved by ProtocolEnableMask.
+	}
+	if err := l.objs.ProtocolEnableMask.Put(key, mask); err != nil {
 		return fmt.Errorf("setting BPF protocol enable mask: %w", err)
 	}
 	return nil
@@ -323,11 +350,6 @@ func (l *Loader) ReplaceAllowedCgroups(cgroups []uint64) error {
 	return replaceAllowedCgroups(l.objs.AllowedCgroups, cgroups)
 }
 
-// ReplaceEnabledProtocols reconciles the main tracepoint BPF protocol allowlist.
-func (l *Loader) ReplaceEnabledProtocols(protocols []model.Protocol) error {
-	return replaceEnabledProtocols(l.objs.ProtocolEnableMask, protocols)
-}
-
 // StopReading unblocks the consumer without closing maps in use by probes.
 func (l *Loader) StopReading() {
 	if l.reader != nil {
@@ -340,6 +362,11 @@ func (l *Loader) Close() {
 	l.StopReading()
 	for _, lnk := range l.links {
 		lnk.Close()
+	}
+	if l.body != nil {
+		l.body.Close()
+		<-l.body.done
+		l.body.ring.Close()
 	}
 	l.objs.Close()
 }

@@ -230,6 +230,7 @@ func TestGetAgentsIncludesTelemetryAndServerMetrics(t *testing.T) {
 				CreatedAtUnix:               456,
 				BPFMainEventsSubmitted:      11,
 				BPFMainRingbufReserveFailed: 1,
+				HTTPBodyOmitted:             345,
 				BPFGRPCEventsSubmitted:      5,
 				BPFGRPCRingbufReserveFailed: 2,
 				BPFStatsLastError:           "stats read failed",
@@ -284,6 +285,9 @@ func TestGetAgentsIncludesTelemetryAndServerMetrics(t *testing.T) {
 	}
 	if agent.Telemetry.ResolverLastError != "temporary error" {
 		t.Fatalf("resolver error: got %q", agent.Telemetry.ResolverLastError)
+	}
+	if agent.Telemetry.HTTPBodyOmitted != 345 || agent.Telemetry.HTTPBodyDropped != 0 || agent.Telemetry.BPFMainRingbufReserveFailed != 1 {
+		t.Fatal("intentional omission is not a ring loss")
 	}
 	if agent.Telemetry.BPFMainEventsSubmitted != 11 || agent.Telemetry.BPFGRPCRingbufReserveFailed != 2 {
 		t.Fatalf("bpf telemetry counters: %#v", agent.Telemetry)

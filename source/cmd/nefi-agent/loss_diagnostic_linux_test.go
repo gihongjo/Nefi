@@ -53,6 +53,8 @@ func (l *latency) finish() {
 type lossReport struct {
 	lossCase
 	InvalidSequence                                                        uint64
+	BodyMode                                                               string
+	BodyOmitted, BodySubmitted, BodyDropped, BodyRead, MainBytes           uint64
 	PausedUS                                                               int64
 	GenerationUS, CaptureUS                                                int64
 	CPUUS, ThrottledUS, Throttles, GCPauseNS, GCs                          uint64
@@ -98,7 +100,17 @@ func TestLossDiagnostic(t *testing.T) {
 		ringMiB, err = strconv.Atoi(value)
 		requireOK(t, err)
 	}
-	loader, err := agentebpf.NewDiagnosticLoader(ringMiB)
+	opts := agentebpf.CaptureOptions{}
+	switch os.Getenv("NEFI_LOSS_BODY_MODE") {
+	case "inline":
+		opts.ForceInline = true
+	case "on":
+		opts.BodyRingMiB = 8
+	case "", "off":
+	default:
+		t.Fatal("invalid HTTP body mode")
+	}
+	loader, err := agentebpf.NewDiagnosticLoader(ringMiB, opts)
 	requireOK(t, err)
 	defer loader.Close()
 	btf.FlushKernelSpec()
@@ -170,7 +182,7 @@ func splitReader(reader *ringbuf.Reader, report *lossReport, stop <-chan struct{
 }
 
 func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.Loader, pid uint32) {
-	r := lossReport{lossCase: c}
+	r := lossReport{lossCase: c, BodyMode: os.Getenv("NEFI_LOSS_BODY_MODE")}
 	reader := loader.DiagnosticReader()
 	r.RingBytes = reader.BufferSize()
 	pids := []uint32{pid}
@@ -235,6 +247,8 @@ func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.L
 	var raw ringbuf.Record
 	var record agentebpf.EventRecord
 	last := make([]uint64, len(pids))
+	var previousNS uint64
+	var continuations uint64
 readLoop:
 	for {
 		if c.PauseMS > 0 && r.Read == 2000 {
@@ -249,6 +263,7 @@ readLoop:
 		}
 		requireOK(t, err)
 		r.Read++
+		r.MainBytes += uint64(8 + (len(raw.RawSample)+7)&^7)
 		r.PeakBytes = max(r.PeakBytes, raw.Remaining+8+(len(raw.RawSample)+7)&^7)
 		if c.Stage == "raw" {
 			continue
@@ -258,26 +273,38 @@ readLoop:
 		if e.Protocol != model.ProtoHTTP || int(e.MsgSize) != c.Size || e.Direction > 1 {
 			t.Fatal("unexpected captured event")
 		}
-		var id uint64
-		for _, digit := range e.Msg[5:13] {
-			if digit < '0' || digit > '9' {
-				if c.Boundary && c.Stage == "decode" {
-					r.InvalidSequence++
-					continue readLoop
-				}
-				t.Fatal("invalid sequence")
+		if c.Body && e.TimestampNs <= previousNS {
+			t.Fatal("body fixture reordered")
+		}
+		previousNS = e.TimestampNs
+		if c.Body && e.Capture != model.CaptureInline {
+			continuations++
+			if e.PID != pid || len(e.Payload()) != 0 ||
+				(r.BodyMode == "on") != (e.Capture == model.CaptureBodyID) {
+				t.Fatal("invalid continuation")
 			}
-			id = id*10 + uint64(digit-'0')
+		} else {
+			var id uint64
+			for _, digit := range e.Msg[5:13] {
+				if digit < '0' || digit > '9' {
+					if c.Boundary && c.Stage == "decode" {
+						r.InvalidSequence++
+						continue readLoop
+					}
+					t.Fatal("invalid sequence")
+				}
+				id = id*10 + uint64(digit-'0')
+			}
+			seq := (id-10000000)*2 + uint64(e.Direction) + 1
+			if seq == 0 || seq > uint64(c.Events) {
+				t.Fatal("sequence outside test range")
+			}
+			source := (seq - 1) / (uint64(c.Events) / uint64(len(pids)))
+			if e.PID != pids[source] || seq <= last[source] {
+				t.Fatal("duplicate or out-of-order event")
+			}
+			last[source] = seq
 		}
-		seq := (id-10000000)*2 + uint64(e.Direction) + 1
-		if seq == 0 || seq > uint64(c.Events) {
-			t.Fatal("sequence outside test range")
-		}
-		source := (seq - 1) / (uint64(c.Events) / uint64(len(pids)))
-		if e.PID != pids[source] || seq <= last[source] {
-			t.Fatal("duplicate or out-of-order event")
-		}
-		last[source] = seq
 		var tick time.Time
 		if !c.Light {
 			var ts unix.Timespec
@@ -322,6 +349,9 @@ readLoop:
 			tick = time.Now()
 		}
 		md := parser.enrich(e, pod.PodName)
+		if !c.Body && md.HTTPMethod != "GET" {
+			t.Fatal("missing GET metadata")
+		}
 		if !c.Light {
 			r.Semantic.observe(uint64(time.Since(tick)))
 		}
@@ -339,7 +369,7 @@ readLoop:
 			tick = time.Now()
 		}
 		sender.SendWithMetadata(e, pod.Namespace, pod.PodName, ns, name, kind, md)
-		expected.add(e.TimestampNs, uint32(e.Direction))
+		expected.add(e.TimestampNs, uint32(e.Direction), e.MsgSize, md.HTTPMethod)
 		if !c.Light {
 			r.Enqueue.observe(uint64(time.Since(tick)))
 			s := counters.Snapshot()
@@ -368,6 +398,25 @@ readLoop:
 	requireOK(t, err)
 	r.Submitted = after.MainEventsSubmitted - before.MainEventsSubmitted
 	r.Failed = after.MainRingbufReserveFailed - before.MainRingbufReserveFailed
+	if c.Body {
+		r.BodyOmitted = after.BodyOmitted - before.BodyOmitted
+		r.BodySubmitted = after.BodySubmitted - before.BodySubmitted
+		r.BodyDropped = after.BodyDropped - before.BodyDropped
+		until := time.Now().Add(time.Second)
+		for after.BodyRead < after.BodySubmitted && time.Now().Before(until) {
+			time.Sleep(time.Millisecond)
+			after, err = loader.BPFStats()
+			requireOK(t, err)
+		}
+		r.BodyRead = after.BodyRead - before.BodyRead
+		if r.BodyRead != r.BodySubmitted || r.BodySubmitted+r.BodyDropped+r.BodyOmitted != continuations {
+			t.Fatal("unaccounted body records")
+		}
+		if r.Failed == 0 && (expected.Headers != r.Read/50 || expected.Bytes != r.Read*4096 ||
+			(r.BodyMode != "inline" && continuations != r.Read-expected.Headers)) {
+			t.Fatal("unexpected HTTP metadata or byte count")
+		}
+	}
 	for _, l := range []*latency{&r.Wait, &r.Policy, &r.Proc, &r.Semantic, &r.Enqueue} {
 		l.finish()
 	}

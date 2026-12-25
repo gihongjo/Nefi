@@ -44,6 +44,11 @@ type Telemetry struct {
 	CreatedAtUnix               int64
 	BPFMainEventsSubmitted      uint64
 	BPFMainRingbufReserveFailed uint64
+	HTTPBodyRingMiB             uint32
+	HTTPBodyOmitted             uint64
+	HTTPBodySubmitted           uint64
+	HTTPBodyDropped             uint64
+	HTTPBodyRead                uint64
 	BPFGRPCEventsSubmitted      uint64
 	BPFGRPCRingbufReserveFailed uint64
 	BPFSSLEventsSubmitted       uint64
@@ -171,6 +176,11 @@ func (r *Registry) RecordTelemetry(id, nodeName string, telemetry *nefiv1.AgentT
 		CreatedAtUnix:               telemetry.CreatedAtUnix,
 		BPFMainEventsSubmitted:      telemetry.BpfMainEventsSubmitted,
 		BPFMainRingbufReserveFailed: telemetry.BpfMainRingbufReserveFailed,
+		HTTPBodyRingMiB:             telemetry.HttpBodyRingMib,
+		HTTPBodyOmitted:             telemetry.HttpBodyOmitted,
+		HTTPBodySubmitted:           telemetry.HttpBodySubmitted,
+		HTTPBodyDropped:             telemetry.HttpBodyDropped,
+		HTTPBodyRead:                telemetry.HttpBodyRead,
 		BPFGRPCEventsSubmitted:      telemetry.BpfGrpcEventsSubmitted,
 		BPFGRPCRingbufReserveFailed: telemetry.BpfGrpcRingbufReserveFailed,
 		BPFSSLEventsSubmitted:       telemetry.BpfSslEventsSubmitted,

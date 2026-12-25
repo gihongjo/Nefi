@@ -32,6 +32,7 @@ type lossCase struct {
 	Children                           int
 	PauseMS                            int
 	Split                              bool
+	Body                               bool
 }
 
 func requireOK(t *testing.T, err error) {
@@ -166,6 +167,12 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 	}
 	copy(buf, "GET /00000000 HTTP/1.1\r\nHost: fixture\r\nX: ")
 	copy(buf[len(buf)-4:], "\r\n\r\n")
+	// Each PUT occupies 50 contiguous 4 KiB I/Os: a padded header followed
+	// by exactly 49 body segments. Reuse the connection for the next PUT.
+	const header = "PUT /00000000 HTTP/1.1\r\nHost: fixture\r\nContent-Length: 200704\r\nX: "
+	if c.Body && (c.Size != 4096 || c.Events%100 != 0 || c.Children != 0 || c.Reconnect) {
+		t.Fatal("invalid body fixture")
+	}
 	pairs := c.Events / 2
 	window := time.Duration(c.Millis) * time.Millisecond
 	start := time.Now()
@@ -178,6 +185,13 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 			tx.Close()
 			rx.Close()
 			tx, rx = open()
+		}
+		if c.Body {
+			if i%50 == 0 {
+				copy(buf, header)
+			} else {
+				copy(buf, "body:")
+			}
 		}
 		n := strconv.AppendInt(buf[5:5], int64(10000000+offset+i), 10)
 		if len(n) != 8 {
@@ -195,10 +209,14 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 }
 
 // Compare ordered event identifiers, not just message counts. Never log payloads.
-type receipt struct{ Count, Order uint64 }
+type receipt struct{ Count, Order, Bytes, Headers uint64 }
 
-func (r *receipt) add(timestamp uint64, direction uint32) {
+func (r *receipt) add(timestamp uint64, direction, size uint32, method string) {
 	r.Count++
+	r.Bytes += uint64(size)
+	if method != "" {
+		r.Headers++
+	}
 	r.Order = (r.Order ^ timestamp ^ (uint64(direction) << 63)) * 1099511628211
 }
 
@@ -218,10 +236,11 @@ func (s *diagnosticSink) SendEvents(stream nefiv1.NefiCollector_SendEventsServer
 		if err != nil {
 			return err
 		}
-		if ev.Namespace != "fixture" || ev.PodName != "generator" || ev.HttpMethod != "GET" {
+		if ev.Namespace != "fixture" || ev.PodName != "generator" ||
+			(ev.HttpMethod != "GET" && ev.HttpMethod != "PUT" && ev.HttpMethod != "") || len(ev.Payload) != 0 {
 			return fmt.Errorf("unexpected synthetic event metadata")
 		}
-		got.add(ev.TimestampNs, ev.Direction)
+		got.add(ev.TimestampNs, ev.Direction, ev.MsgSize, ev.HttpMethod)
 	}
 }
 

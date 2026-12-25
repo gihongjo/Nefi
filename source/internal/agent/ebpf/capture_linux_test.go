@@ -45,7 +45,7 @@ func liveCapture(t *testing.T, partial bool) {
 		spec.Programs["tp_sys_exit_sendmsg"].Instructions = nil
 		want = []string{"sendmsg/recvmsg"}
 	}
-	l, err := newLoader(spec)
+	l, err := loadWithCapture(spec, CaptureOptions{})
 	must(err)
 	defer l.Close()
 	if !slices.Equal(l.UnavailableGroups(), want) || len(l.links) != 24-4*len(want) {
@@ -195,6 +195,7 @@ func liveCapture(t *testing.T, partial bool) {
 	}
 	if !partial {
 		liveUprobeRecords(t, l, ssl, grpc)
+		t.Run("body", func(t *testing.T) { liveBody(t, l, client, server) })
 	}
 }
 

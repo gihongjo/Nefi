@@ -116,6 +116,8 @@ type agentConfig struct {
 	enableSocketSeed             bool
 	logEvents                    bool
 	logPayload                   bool
+	httpBody                     bool
+	httpBodyRingMiB              int
 	allowedPIDRefreshInterval    time.Duration
 	grpcUprobeScanInterval       time.Duration
 	connScanInterval             time.Duration
@@ -151,6 +153,8 @@ func parseConfig() agentConfig {
 	flag.BoolVar(&cfg.enableSocketSeed, "enable-socket-seed", false, "seed existing sockets for allowed application workloads")
 	flag.BoolVar(&cfg.logEvents, "log-events", false, "print captured event summaries to agent stdout")
 	flag.BoolVar(&cfg.logPayload, "log-payload", false, "print captured payload to agent stdout; requires NEFI_UNSAFE_ALLOW_LOG_PAYLOAD=1")
+	flag.BoolVar(&cfg.httpBody, "http-body", false, "capture large HTTP/1 continuations in a separate local ring (no export)")
+	flag.IntVar(&cfg.httpBodyRingMiB, "http-body-ring-mib", 8, "optional HTTP body ring size in MiB (1, 2, 4, 8, 16, 32)")
 	flag.DurationVar(&cfg.allowedPIDRefreshInterval, "allowed-pid-refresh-interval", defaultAllowedPIDRefreshInterval, "interval for reconciling the BPF allowed PID/cgroup allowlist")
 	flag.DurationVar(&cfg.grpcUprobeScanInterval, "grpc-uprobe-scan-interval", defaultGRPCUprobeScanInterval, "interval for scanning opt-in processes for Go gRPC uprobes")
 	flag.DurationVar(&cfg.connScanInterval, "conn-scan-interval", defaultConnScanInterval, "interval for scanning established TCP connections and sending topology hints")
@@ -189,7 +193,18 @@ func validateAgentConfig(cfg agentConfig) error {
 	if cfg.logPayload && !unsafeBoolEnv(unsafeLogPayloadEnv) {
 		return fmt.Errorf("--log-payload requires %s=1", unsafeLogPayloadEnv)
 	}
-	return nil
+	if cfg.httpBody && cfg.httpBodyRingMiB == 0 {
+		return fmt.Errorf("--http-body-ring-mib must be positive")
+	}
+	return cfg.captureOptions().Validate()
+}
+
+func (cfg agentConfig) captureOptions() agentebpf.CaptureOptions {
+	opts := agentebpf.CaptureOptions{ForceInline: cfg.logPayload}
+	if cfg.httpBody {
+		opts.BodyRingMiB = cfg.httpBodyRingMiB
+	}
+	return opts
 }
 
 func unsafeBoolEnv(name string) bool {
@@ -398,7 +413,7 @@ func main() {
 		fmt.Printf("[+] gRPC sender active → %s\n", cfg.serverAddr)
 	}
 
-	loader, err := agentebpf.New()
+	loader, err := agentebpf.NewWithCapture(cfg.captureOptions())
 	if err != nil {
 		log.Fatalf("Failed to start BPF: %v", err)
 	}
@@ -788,6 +803,11 @@ func buildAgentTelemetry(counters *agentmetrics.Counters, resolver *agentk8s.Res
 		CreatedAtUnix:               time.Now().Unix(),
 		BpfMainEventsSubmitted:      bpfStats.MainEventsSubmitted,
 		BpfMainRingbufReserveFailed: bpfStats.MainRingbufReserveFailed,
+		HttpBodyRingMib:             bpfStats.BodyRingMiB,
+		HttpBodyOmitted:             bpfStats.BodyOmitted,
+		HttpBodySubmitted:           bpfStats.BodySubmitted,
+		HttpBodyDropped:             bpfStats.BodyDropped,
+		HttpBodyRead:                bpfStats.BodyRead,
 		BpfGrpcEventsSubmitted:      bpfStats.GRPCEventsSubmitted,
 		BpfGrpcRingbufReserveFailed: bpfStats.GRPCRingbufReserveFailed,
 		BpfSslEventsSubmitted:       bpfStats.SSLEventsSubmitted,

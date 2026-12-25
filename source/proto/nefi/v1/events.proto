@@ -109,6 +109,12 @@ message AgentTelemetry {
   bool grpc_uprobe_targets_truncated = 27;
   // Requested capture groups that could not load or attach on this node.
   repeated string unavailable_capture_groups = 28;
+  // Detached HTTP/1 continuations. These do not count as extra trace events.
+  uint32 http_body_ring_mib = 29;
+  uint64 http_body_omitted = 30;
+  uint64 http_body_submitted = 31;
+  uint64 http_body_dropped = 32;
+  uint64 http_body_read = 33;
 }
 
 message GRPCUprobeTargetStatus {

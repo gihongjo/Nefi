@@ -98,7 +98,7 @@ struct data_event_t {
 	char comm[16];
 	u32  remote_ip;   // host byte order (bpf_ntohl applied)
 	u16  remote_port; // host byte order (bpf_ntohs applied)
-	u16  _pad;
+	u16  capture; // 0 inline, 1 omitted, 2 body ID (offset 45)
 	u8   remote_family; // AF_INET / AF_INET6; 0 if unknown
 	u8   remote_addr[16]; // network byte order; first 4 bytes for AF_INET
 	char msg[MAX_MSG_SIZE];
@@ -182,6 +182,7 @@ struct {
 	__uint(max_entries, 4 * 1024 * 1024); // 4 MB
 } events SEC(".maps");
 #include "include/nefi_ring.h"
+#include "include/nefi_http_body.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -293,6 +294,8 @@ static __always_inline void inc_event_stat(u32 key)
 		(*value)++;
 }
 
+// Protocol zero is never enabled. Reserve its bit for inline debug capture.
+#define HTTP_FORCE_INLINE 1ULL
 static __always_inline u64 enabled_protocol_mask(void)
 {
 	u32 key = PROTOCOL_ENABLE_MASK_KEY;
@@ -989,6 +992,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		probe_len = PROBE_BUF_SIZE - 1;
 	probe_len &= (PROBE_BUF_SIZE - 1); // verifier: prove max 63
 	u32 split_body_len = split_body_capture_len(a, (u32)bytes);
+	long probe_status = -1;
 	if (split_body_len) {
 		bpf_probe_read_user(probe, 4, (void *)a->buf);
 		probe_len = 4 + split_body_len;
@@ -999,7 +1003,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 						    (void *)(a->body + i));
 		}
 	} else {
-		bpf_probe_read_user(probe, capture_size(bytes, PROBE_BUF_SIZE), (void *)a->buf);
+		probe_status = bpf_probe_read_user(probe, capture_size(bytes, PROBE_BUF_SIZE), (void *)a->buf);
 	}
 
 	struct conn_state_t *cs = bpf_map_lookup_elem(&conn_state, &conn_key);
@@ -1107,8 +1111,15 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		event->remote_family = 0;
 		__builtin_memset(event->remote_addr, 0, sizeof(event->remote_addr));
 	}
-	event->_pad = 0;
+	event->capture = 0;
 
+	long ret;
+	if (proto == PROTO_HTTP && mtype == MSG_UNKNOWN && bytes >= MAX_MSG_SIZE &&
+	    !a->segment_len && !(proto_mask & HTTP_FORCE_INLINE) && !probe_status &&
+	    !http_start(probe)) {
+		ret = output_continuation(event, a->buf);
+		goto submitted;
+	}
 	if (split_body_len) {
 		__builtin_memcpy(event->msg, probe, PROBE_BUF_SIZE);
 	} else if (state_split_body_len > 0) {
@@ -1126,7 +1137,9 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)a->buf);
 	}
 
-	if (output_event(event))
+	ret = output_event(event);
+submitted:
+	if (ret)
 		inc_event_stat(EVENT_STAT_MAIN_RESERVE_FAILED);
 	else
 		inc_event_stat(EVENT_STAT_MAIN_SUBMITTED);

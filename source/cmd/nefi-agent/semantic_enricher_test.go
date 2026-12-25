@@ -891,6 +891,15 @@ func TestSemanticEnricherHTTPResponseLatency(t *testing.T) {
 	if strings.Contains(reqMD.HTTPPath, "secret") {
 		t.Fatalf("request path leaked query string: %q", reqMD.HTTPPath)
 	}
+	for _, capture := range []uint16{model.CaptureOmitted, model.CaptureBodyID} {
+		ev := &model.DataEvent{Protocol: model.ProtoHTTP, PID: 100, FD: 7, TimestampNs: 2_000_000, MsgSize: 8192, Capture: capture}
+		// Even an ID resembling an HTTP request cannot replace the cache entry.
+		copy(ev.Msg[:], "GET /x\r\n")
+		md := enricher.enrich(ev, "client-abc12-def34")
+		if md.HTTPMethod != "" || md.HTTPPath != "" || !shouldSendTraceEvent(ev.Protocol, md) {
+			t.Fatal("continuation changed HTTP metadata or send policy")
+		}
+	}
 
 	resp := dataEventWithPayload(
 		model.ProtoHTTP,

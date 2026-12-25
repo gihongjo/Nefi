@@ -89,11 +89,15 @@ Kubernetes/Kustomize다. BPF object는 빌드 때 생성하고 Go loader가 로�
 
 [BPF C 구조체](../../source/bpf/nefi_trace.c)와 [Go 구조체](../../source/internal/model/events.go)가 대응한다.
 현재 ABI의 최대 크기는 **4160 bytes packed layout**이며 최대 4096-byte 메시지 영역을 포함한다.
-메인·TLS·gRPC는 각 BPF 컬렉션의 CPU별 임시 버퍼 하나에서 64바이트 헤더와
+일반 inline 레코드는 메인·TLS·gRPC 각 BPF 컬렉션의 CPU별 임시 버퍼 하나에서 64바이트 헤더와
 `min(msg_size, 4096)`바이트만 `bpf_ringbuf_output`으로 공유 링에 기록한다. 커널 헤더 8바이트와
 8바이트 정렬을 포함하면 100바이트 캡처는 176바이트, 4096바이트 캡처는 4168바이트를 점유한다.
 PID, FD, 방향, protocol 번호, 상대 주소, 관측 시각과 제한된 원문이 들어 있다.
 C/Go 필드 순서·크기를 함께 맞춰야 하며, 연결 수명 ID와 방향별 연속성 정보는 아직 없다.
+
+[HTTP/1 대형 연속 조각](http-dual-ring.ko.md)은 원래 `msg_size`를 보존하면서
+기본 링에 헤더만(점유 72바이트), 또는 헤더와 본문 ID만(점유 80바이트) 기록한다.
+본문 ID는 두 링의 동일 I/O를 연결하는 값이다. 해당 레코드의 `Payload()`는 비어 있다.
 
 ### TraceEvent: agent에서 server로
 
@@ -486,6 +490,7 @@ PID/cgroup 갱신 10초, gRPC scanner 5초, TCP scanner 30초, telemetry 10초�
 | 지점 | 정책 | 신호 |
 | --- | --- | --- |
 | BPF ring buffer | 4MiB. 출력 실패 시 event 생략 | `bpf_*_ringbuf_reserve_failed` |
+| HTTP body ring | 기본 OFF, ON 시 기본 8MiB. 기본 이벤트 제출 후 본문만 별도 예약 | `http_body_submitted`, `http_body_read`, `http_body_dropped` (정상 생략은 `http_body_omitted`) |
 | sender queue | 기본 512개 + 필요 시 최대 4MiB 직렬화 버퍼. 한도 초과 시 새 메시지 drop | `events_dropped`, hint/telemetry drop |
 | gRPC 전송 | 실패한 event drop. 1~30초 backoff로 재연결 | sent/drop과 연결 상태 |
 | Store 구독 채널 | 구독자당 256개. 느리면 전달 생략 | `store_subscriber_drops` |

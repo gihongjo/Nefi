@@ -29,7 +29,7 @@ func TestDataEventBinaryLayout(t *testing.T) {
 		{"Comm", reflect.Array, 16},
 		{"RemoteIP", reflect.Uint32, 4},
 		{"RemotePort", reflect.Uint16, 2},
-		{"Pad_", reflect.Array, 2},
+		{"Capture", reflect.Uint16, 2},
 		{"RemoteFamily", reflect.Uint8, 1},
 		{"RemoteAddr", reflect.Array, 16},
 		{"Msg", reflect.Array, MaxMsgSize},
