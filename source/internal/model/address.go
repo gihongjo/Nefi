@@ -43,19 +43,35 @@ func CanonicalRemoteAddress(remoteAddr string, remoteIP uint32) string {
 // AddressFromBytes converts the BPF address-family representation to a
 // canonical string and preserves legacy IPv4 fallback behavior.
 func AddressFromBytes(family uint8, raw [16]byte, remoteIP uint32) string {
+	_, canonical := remoteAddressFields(family, raw, remoteIP)
+	return canonical
+}
+
+// RemoteAddressFields returns both transport fields from the same binary
+// address. In particular, a native IPv6 address clears any stale IPv4 value.
+func (e *DataEvent) RemoteAddressFields() (uint32, string) {
+	return remoteAddressFields(e.RemoteFamily, e.RemoteAddr, e.RemoteIP)
+}
+
+func remoteAddressFields(family uint8, raw [16]byte, remoteIP uint32) (uint32, string) {
+	var addr netip.Addr
 	switch family {
 	case AddressFamilyIPv4:
-		addr := netip.AddrFrom4([4]byte{raw[0], raw[1], raw[2], raw[3]})
-		if usableRemoteAddress(addr) {
-			return addr.String()
-		}
+		addr = netip.AddrFrom4([4]byte(raw[:4]))
 	case AddressFamilyIPv6:
-		addr := netip.AddrFrom16(raw).Unmap()
-		if usableRemoteAddress(addr) {
-			return addr.String()
-		}
+		addr = netip.AddrFrom16(raw).Unmap()
 	}
-	return IPv4Address(remoteIP)
+	if !usableRemoteAddress(addr) {
+		return remoteIP, IPv4Address(remoteIP)
+	}
+	if addr.Is4() {
+		return ipv4Number(addr.As4()), addr.String()
+	}
+	return 0, addr.String()
+}
+
+func ipv4Number(v4 [4]byte) uint32 {
+	return uint32(v4[0])<<24 | uint32(v4[1])<<16 | uint32(v4[2])<<8 | uint32(v4[3])
 }
 
 func usableRemoteAddress(addr netip.Addr) bool {
@@ -96,7 +112,7 @@ func PackRemoteAddress(addr netip.Addr) (family uint8, raw [16]byte, legacyIPv4 
 	if addr.Is4() {
 		v4 := addr.As4()
 		copy(raw[:4], v4[:])
-		legacyIPv4 = uint32(v4[0])<<24 | uint32(v4[1])<<16 | uint32(v4[2])<<8 | uint32(v4[3])
+		legacyIPv4 = ipv4Number(v4)
 		return AddressFamilyIPv4, raw, legacyIPv4, true
 	}
 	return AddressFamilyIPv6, addr.As16(), 0, true

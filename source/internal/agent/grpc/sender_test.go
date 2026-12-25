@@ -10,6 +10,25 @@ import (
 	"github.com/gihongjo/nefi/internal/model"
 )
 
+func BenchmarkSendHTTP(b *testing.B) {
+	for _, address := range []string{"10.20.30.40", "2001:db8::17"} {
+		b.Run(address, func(b *testing.B) {
+			s := &Sender{ch: make(chan *nefiv1.TraceEvent, 1), metrics: &agentmetrics.Counters{}}
+			ev := &model.DataEvent{Protocol: model.ProtoHTTP, MsgSize: 4096, PID: 41, FD: 7, RemotePort: 80}
+			ev.SetRemoteAddress(address)
+			copy(ev.Comm[:], "fixture")
+			md := EventMetadata{HTTPMethod: "GET", HTTPPath: "/api/users?q=private"}
+			b.ReportAllocs()
+			for b.Loop() {
+				s.SendWithMetadata(ev, "app", "client", "app", "server", model.EndpointKindWorkload, md)
+				if got := <-s.ch; got.RemoteAddr != address || got.HttpPath != "/api/users" {
+					b.Fatal("wrong endpoint or path")
+				}
+			}
+		})
+	}
+}
+
 func TestSenderCountsQueueDropsByMessageType(t *testing.T) {
 	counters := &agentmetrics.Counters{}
 	s := &Sender{

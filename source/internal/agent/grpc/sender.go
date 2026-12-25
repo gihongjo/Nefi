@@ -102,7 +102,7 @@ func (s *Sender) SendWithMetadata(ev *model.DataEvent, namespace, podName, remot
 	if !model.IsKnownSemanticResult(uint32(semanticResult)) {
 		semanticResult = model.SemanticResultUnknown
 	}
-	_, _, remoteIP, remoteAddr := model.AddressFields(ev.RemoteAddressString(), ev.RemoteIP)
+	remoteIP, remoteAddr := ev.RemoteAddressFields()
 	proto := &nefiv1.TraceEvent{
 		TimestampNs:     ev.TimestampNs,
 		Pid:             ev.PID,

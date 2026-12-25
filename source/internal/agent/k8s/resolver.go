@@ -129,17 +129,8 @@ func (r *Resolver) Resolve(pid uint32) *PodInfo {
 //
 // pidCache is cleared so stale entries are re-resolved on next access.
 func (r *Resolver) refreshPods() error {
-	// Fetch this node's pods for UID-based PID resolution.
-	nodeOpts := metav1.ListOptions{}
-	if r.nodeName != "" {
-		nodeOpts.FieldSelector = "spec.nodeName=" + r.nodeName
-	}
-	nodePods, err := r.client.CoreV1().Pods("").List(context.Background(), nodeOpts)
-	if err != nil {
-		return err
-	}
-
-	// Fetch all cluster pods for IP-based remote pod resolution.
+	// Build local and remote indexes from the same snapshot. The cluster
+	// list already contains every local pod, including hostNetwork pods.
 	allPods, err := r.client.CoreV1().Pods("").List(context.Background(), metav1.ListOptions{})
 	if err != nil {
 		return err
@@ -158,15 +149,15 @@ func (r *Resolver) refreshPods() error {
 		return err
 	}
 
-	newByUID := make(map[string]*PodInfo, len(nodePods.Items))
-	for i := range nodePods.Items {
-		pod := &nodePods.Items[i]
-		newByUID[string(pod.UID)] = podInfoFromPod(pod)
-	}
-
+	newByUID := make(map[string]*PodInfo)
 	newByIP := make(map[string]*PodInfo, len(allPods.Items))
 	for i := range allPods.Items {
 		pod := &allPods.Items[i]
+		var info *PodInfo
+		if r.nodeName == "" || pod.Spec.NodeName == r.nodeName {
+			info = podInfoFromPod(pod)
+			newByUID[string(pod.UID)] = info
+		}
 		// hostNetwork pods share the node IP, so using their PodIP for remote
 		// endpoint lookup can turn node traffic into an arbitrary infra pod edge.
 		if pod.Spec.HostNetwork {
@@ -178,7 +169,10 @@ func (r *Resolver) refreshPods() error {
 		}
 		for _, podIP := range podIPs {
 			if addr := model.CanonicalRemoteAddress(podIP.IP, 0); addr != "" {
-				newByIP[addr] = podInfoFromPod(pod)
+				if info == nil {
+					info = podInfoFromPod(pod)
+				}
+				newByIP[addr] = info
 			}
 		}
 	}
@@ -242,6 +236,26 @@ func cloneStringMap(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// ResolvePeer uses one consistent cache generation for all endpoint kinds.
+// Callers pass canonical addresses from the binary event or socket decoder.
+func (r *Resolver) ResolvePeer(address string) (namespace, name, kind string) {
+	if address == "" || r == nil {
+		return "", "", ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if p := r.podsByIP[address]; p != nil {
+		return p.Namespace, p.PodName, model.EndpointKindWorkload
+	}
+	if s := r.servicesByIP[address]; s != nil {
+		return s.Namespace, s.Name, model.EndpointKindService
+	}
+	if n := r.nodesByIP[address]; n != nil {
+		return model.NodeEndpointNamespace, n.Name, model.EndpointKindNode
+	}
+	return "", "", ""
 }
 
 // ResolveIP returns the PodInfo for the given remote IP (host byte order),

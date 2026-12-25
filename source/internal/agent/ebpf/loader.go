@@ -55,6 +55,8 @@ type Loader struct {
 	reader      *ringbuf.Reader
 	unavailable []string
 	peak        atomic.Uint64
+	pressureAt  uint32
+	pressure    atomic.Uint64
 }
 
 // UnavailableGroups is fixed before capture starts.
@@ -93,6 +95,7 @@ func newLoader(spec *ciliumebpf.CollectionSpec) (*Loader, error) {
 		return nil, fmt.Errorf("opening ring buffer: %w", err)
 	}
 	l.reader = reader
+	l.pressureAt = uint32(reader.BufferSize() / 4 * 3)
 
 	return l, nil
 }
@@ -129,6 +132,15 @@ func (l *Loader) ReadInto(rec *EventRecord) error {
 // the single reader increases this value; telemetry can only reset it.
 func (l *Loader) observeBacklog(rec *ringbuf.Record, event *model.DataEvent) {
 	used := uint32(rec.Remaining + ringRecordBytes(len(rec.RawSample)))
+	if used >= l.pressureAt {
+		// Count only records read at >=75% occupancy. Publish both counts
+		// together so a telemetry reset cannot split a record across windows.
+		delta := uint64(1)
+		if event.Protocol == model.ProtoHTTP && event.MsgSize >= model.MaxMsgSize {
+			delta += 1 << 32
+		}
+		l.pressure.Add(delta)
+	}
 	if used > uint32(l.peak.Load()>>32) {
 		// Publish one consistent sample, not a pointer to the reused event.
 		l.peak.Store(uint64(used)<<32 | uint64(event.Protocol)<<24 | uint64(min(event.MsgSize, model.MaxMsgSize)))
@@ -143,11 +155,17 @@ type RingPeak struct {
 	Bytes            uint32
 	HeadProtocol     model.Protocol
 	HeadCaptureBytes uint32
+	PressureReads    uint32
+	PressureHTTPMax  uint32
 }
 
 func (l *Loader) TakeRingPeak() RingPeak {
 	v := l.peak.Swap(0)
-	return RingPeak{Bytes: uint32(v >> 32), HeadProtocol: model.Protocol(v >> 24), HeadCaptureBytes: uint32(v & 0xffffff)}
+	counts := l.pressure.Swap(0)
+	return RingPeak{
+		Bytes: uint32(v >> 32), HeadProtocol: model.Protocol(v >> 24), HeadCaptureBytes: uint32(v & 0xffffff),
+		PressureReads: uint32(counts), PressureHTTPMax: uint32(counts >> 32),
+	}
 }
 
 // Read returns an independently owned event.

@@ -105,7 +105,8 @@ func (m *lossMonitor) sample(t *nefiv1.AgentTelemetry, peak agentebpf.RingPeak) 
 	if now.cpu.valid && prev.cpu.valid {
 		cpu = cpuSample{usage: now.cpu.usage - prev.cpu.usage, throttled: now.cpu.throttled - prev.cpu.throttled, periods: now.cpu.periods - prev.cpu.periods, valid: true}
 	}
-	log.Printf("[capture-loss] startup=%t window_ms=%d main=%d grpc=%d ssl=%d submitted=%d read=%d dropped=%d ring_peak_bytes=%d peak_head_proto=%s peak_head_bytes=%d gc_cycles=%d cpu_valid=%t cpu_us=%d throttled_us=%d nr_throttled=%d",
+	log.Printf("[capture-loss] startup=%t window_ms=%d main=%d grpc=%d ssl=%d submitted=%d read=%d dropped=%d ring_peak_bytes=%d peak_head_proto=%s peak_head_bytes=%d pressure_reads=%d pressure_http_4k=%d gc_cycles=%d cpu_valid=%t cpu_us=%d throttled_us=%d nr_throttled=%d",
 		prev.at.IsZero(), windowMS, now.main-prev.main, now.grpc-prev.grpc, now.ssl-prev.ssl, now.submitted-prev.submitted,
-		now.read-prev.read, now.dropped-prev.dropped, peak.Bytes, peak.HeadProtocol, peak.HeadCaptureBytes, now.gc-prev.gc, cpu.valid, cpu.usage, cpu.throttled, cpu.periods)
+		now.read-prev.read, now.dropped-prev.dropped, peak.Bytes, peak.HeadProtocol, peak.HeadCaptureBytes,
+		peak.PressureReads, peak.PressureHTTPMax, now.gc-prev.gc, cpu.valid, cpu.usage, cpu.throttled, cpu.periods)
 }

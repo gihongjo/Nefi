@@ -2,7 +2,10 @@ package k8s
 
 import (
 	"errors"
+	"fmt"
 	"testing"
+
+	"github.com/gihongjo/nefi/internal/model"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -11,6 +14,31 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
+
+func BenchmarkRefreshPods(b *testing.B) {
+	var objects []runtime.Object
+	for i := range 200 {
+		p := normalPod()
+		p.Name = fmt.Sprintf("pod-%d", i)
+		p.UID = types.UID(p.Name)
+		p.Labels = map[string]string{"app": "fixture"}
+		p.Annotations = map[string]string{"nefi.io/grpc-uprobe": "enabled"}
+		if i >= 130 {
+			p.Spec.NodeName = "node-b"
+		}
+		p.Status.PodIP = fmt.Sprintf("10.1.2.%d", i+1)
+		objects = append(objects, p)
+	}
+	client := fake.NewSimpleClientset(objects...)
+	r := &Resolver{client: client, nodeName: "node-a"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := r.refreshPods(); err != nil {
+			b.Fatal(err)
+		}
+		client.ClearActions()
+	}
+}
 
 func TestRefreshPodsSkipsHostNetworkPodsForRemoteIPResolution(t *testing.T) {
 	r := &Resolver{
@@ -38,6 +66,37 @@ func TestRefreshPodsSkipsHostNetworkPodsForRemoteIPResolution(t *testing.T) {
 	}
 	if got := r.ResolveNodeIP(ipv4HostOrder(192, 168, 0, 6)); got == nil || got.Name != "node-a" {
 		t.Fatalf("node IP lookup = %#v, want node-a", got)
+	}
+}
+
+func TestRefreshSeparatesLocalPIDsFromClusterPeers(t *testing.T) {
+	remote := normalPod()
+	remote.Spec.NodeName = "node-b"
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "svc"},
+		Spec:       corev1.ServiceSpec{ClusterIPs: []string{"10.100.193.17", "2001:db8::20", "192.168.0.6"}},
+	}
+	client := fake.NewSimpleClientset(remote, hostNetworkPod("nefi", "agent"), node(), service)
+	r := &Resolver{client: client, nodeName: "node-a", pidCache: map[uint32]*PodInfo{77: {PodName: "stale"}}}
+	if err := r.refreshPods(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.pidCache) != 0 || len(r.podsByUID) != 1 || r.podsByUID["host-agent"] == nil {
+		t.Fatal("local PID cache included stale or off-node identities")
+	}
+	for _, tc := range []struct{ address, name, kind string }{
+		{"10.100.193.17", "grpcbin", model.EndpointKindWorkload},
+		{"2001:db8::20", "svc", model.EndpointKindService},
+		{"192.168.0.6", "svc", model.EndpointKindService},
+		{"10.1.2.3", "", ""},
+	} {
+		if _, name, kind := r.ResolvePeer(tc.address); name != tc.name || kind != tc.kind {
+			t.Fatalf("%s: %s/%s", tc.address, kind, name)
+		}
+	}
+	r.nodeName = ""
+	if err := r.refreshPods(); err != nil || len(r.podsByUID) != 2 {
+		t.Fatalf("unscoped refresh: %v, %d pods", err, len(r.podsByUID))
 	}
 }
 

@@ -587,22 +587,7 @@ func readEvents(cfg agentConfig, loader *agentebpf.Loader, sender *agentgrpc.Sen
 				remoteAddr = event.RemoteAddressString()
 			}
 		}
-		remoteNs, remotePodName, remoteKind := "", "", ""
-		if resolver != nil && remoteAddr != "" {
-			if rp := resolver.ResolveAddress(remoteAddr); rp != nil {
-				remoteNs = rp.Namespace
-				remotePodName = rp.PodName
-				remoteKind = model.EndpointKindWorkload
-			} else if svc := resolver.ResolveServiceAddress(remoteAddr); svc != nil {
-				remoteNs = svc.Namespace
-				remotePodName = svc.Name
-				remoteKind = model.EndpointKindService
-			} else if node := resolver.ResolveNodeAddress(remoteAddr); node != nil {
-				remoteNs = model.NodeEndpointNamespace
-				remotePodName = node.Name
-				remoteKind = model.EndpointKindNode
-			}
-		}
+		remoteNs, remotePodName, remoteKind := resolver.ResolvePeer(remoteAddr)
 
 		// ProtoHTTP2: stream_id 목록을 추출해 (pid, stream_id) → remote 캐시 저장.
 		// 이후 ProtoGRPCHeader 이벤트에서 remote IP를 조회하는 데 사용한다.
@@ -871,23 +856,8 @@ func runConnScanner(sender *agentgrpc.Sender, resolver *agentk8s.Resolver, filte
 
 			for _, c := range agentebpf.ScanEstablishedSocketsForPID(pid) {
 				remoteAddr := c.RemoteAddressString()
-				remoteNs, remotePod, remoteKind := "", "", ""
-				remoteIsService := false
-				if rp := resolver.ResolveAddress(remoteAddr); rp != nil {
-					remoteNs = rp.Namespace
-					remotePod = rp.PodName
-					remoteKind = model.EndpointKindWorkload
-				} else if svc := resolver.ResolveServiceAddress(remoteAddr); svc != nil {
-					remoteNs = svc.Namespace
-					remotePod = svc.Name
-					remoteKind = model.EndpointKindService
-					remoteIsService = true
-				} else if node := resolver.ResolveNodeAddress(remoteAddr); node != nil {
-					remoteNs = model.NodeEndpointNamespace
-					remotePod = node.Name
-					remoteKind = model.EndpointKindNode
-				}
-				direction := inferConnDirection(c.LocalPort, c.RemotePort, remoteIsService)
+				remoteNs, remotePod, remoteKind := resolver.ResolvePeer(remoteAddr)
+				direction := inferConnDirection(c.LocalPort, c.RemotePort, remoteKind == model.EndpointKindService)
 				if direction == connDirUnknown {
 					continue
 				}

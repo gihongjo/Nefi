@@ -10,7 +10,7 @@ import (
 )
 
 func TestRingPeakIncludesCurrentRecordAndResets(t *testing.T) {
-	var l Loader
+	l := Loader{pressureAt: 3 << 20}
 	rec := ringbuf.Record{RawSample: make([]byte, 4160), Remaining: 1005 * 4168}
 	e := model.DataEvent{Protocol: model.ProtoHTTP, MsgSize: 100}
 	l.observeBacklog(&rec, &e)
@@ -31,11 +31,31 @@ func TestRingPeakIncludesCurrentRecordAndResets(t *testing.T) {
 }
 
 func BenchmarkRingPeak(b *testing.B) {
-	var l Loader
+	l := Loader{pressureAt: 3 << 20}
 	rec := ringbuf.Record{RawSample: make([]byte, 4160)}
 	var e model.DataEvent
 	for b.Loop() {
 		l.observeBacklog(&rec, &e)
+	}
+}
+
+func TestPressureCountsOnlyHighOccupancyReads(t *testing.T) {
+	l := Loader{pressureAt: 3 << 20}
+	rec := ringbuf.Record{RawSample: make([]byte, 4160), Remaining: 3<<20 - 4168}
+	e := model.DataEvent{Protocol: model.ProtoHTTP, MsgSize: 8192}
+	l.observeBacklog(&rec, &e)
+	e.Protocol = model.ProtoTLS
+	l.observeBacklog(&rec, &e)
+	e.Protocol = model.ProtoHTTP
+	e.MsgSize = 4095
+	l.observeBacklog(&rec, &e)
+	rec.Remaining -= 8
+	l.observeBacklog(&rec, &e)
+	if p := l.TakeRingPeak(); p.PressureReads != 3 || p.PressureHTTPMax != 1 {
+		t.Fatalf("wrong pressure counters: %+v", p)
+	}
+	if p := l.TakeRingPeak(); p != (RingPeak{}) {
+		t.Fatalf("stale window: %+v", p)
 	}
 }
 

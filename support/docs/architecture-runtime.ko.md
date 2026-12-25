@@ -251,6 +251,9 @@ PID별 실행 경로·이름과 필요한 cgroup 조회만 공유한다. 허용 
 | server metadata lister | ownerReference로 Pod를 workload로 묶고 Service backend 관계 제공 |
 
 두 컴포넌트는 metadata를 기본 30초마다 갱신한다.
+agent는 전체 Pod 목록을 한 번 읽어 현재 노드의 PID 해석용 UID 인덱스와
+클러스터의 상대 주소 인덱스를 만든다. hostNetwork Pod는 UID로만 찾는다.
+정규화한 상대 주소는 같은 캐시에서 Pod → Service → Node 순서로 조회한다.
 agent는 hostNetwork Pod를 상대 PodIP lookup에서 제외하고 알려진 Node 주소를 별도 endpoint로 해석한다.
 이를 통해 node IP가 임의의 infra Pod 이름으로 붙는 것을 피한다.
 
@@ -516,6 +519,8 @@ Go memory limit은 **soft target**이다. BPF map·kernel charge는 Go 한도 �
 미승인 128MiB 목표나 추가 reserve 정책을 현재 구현으로 설명하지 않는다.
 
 진단은 telemetry, attach tracker, 5분 주기 runtime memory 로그와 [운영 도구](../scripts)에 나뉜다.
+`[capture-loss]`의 `pressure_reads`는 링 점유율이 75% 이상일 때 읽은 건수이고
+`pressure_http_4k`는 그중 4,096B를 캡처한 HTTP 건수다. [대형 이벤트 재현과 운영 측정](agent-peer-2026-12-25.ko.md) 참고.
 overhead는 동일 부하의 baseline/canary로 비교해야 한다. 폴더 구조나 resource request만으로 측정이 끝난 것은 아니다.
 [2026-12-24 Agent 측정 기록](agent-performance-2026-12-24.ko.md)에 실환경 표본과 스캔·링 단독 실험 조건을 정리했다.
 

@@ -27,6 +27,11 @@ def profiles(name, seconds):
         return [case(n*seconds, seconds*1000, Light=True) for n in (10000, 20000, 30000, 50000)]
     if name == "steady":
         return [case(20000*seconds, seconds*1000, Light=True)]
+    if name == "large":
+        return [case(n, ms, size=4096, Light=True) for n, ms in
+                ((2000, 10), (2000, 25), (5000, 100), (20000, 1000))]
+    if name == "large-pause":
+        return [case(10000, 250, size=4096, PauseMS=n, Light=True) for n in (0, 20, 35, 60)]
     if name == "split":
         return [case(n, ms, size=size, Light=True, Split=split)
                 for n, ms, size in ((10000, 100, 100), (5000, 100, 4096),
@@ -85,7 +90,8 @@ def run(args, cases):
                  volumeMounts=[shared, {"name": "debug", "mountPath": "/sys/kernel/debug", "readOnly": True}],
                  resources={"requests": {"cpu": "50m", "memory": "64Mi"},
                             "limits": {"cpu": f"{args.cpu}m", "memory": "256Mi"}},
-                 env=[{"name": "NEFI_LOSS_ROLE", "value": "agent"},
+                  env=[{"name": "NEFI_LOSS_ROLE", "value": "agent"},
+                       {"name": "NEFI_LOSS_RING_MIB", "value": str(args.ring_mib)},
                       {"name": "NEFI_LOSS_CASES", "value": json.dumps(cases, separators=(",", ":"))}],
                  command=["sh", "-ec", wait + f"exec /work/loss -test.run='^TestLossDiagnostic$' -test.timeout={timeout}s"])
     pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"generateName": "nefi-loss-"},
@@ -126,7 +132,8 @@ if __name__ == "__main__":
     parser.add_argument("--context", required=True)
     parser.add_argument("--node", required=True)
     parser.add_argument("--cpu", type=int, choices=(250, 500, 1000), default=500)
-    parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "split", "pause", "burst",
+    parser.add_argument("--ring-mib", type=int, choices=(4, 8), default=0, help="override only the diagnostic ring")
+    parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "large", "large-pause", "split", "pause", "burst",
                                               "stages", "workload", "cpu", "boundary", "children"), default="smoke")
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=60)
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)

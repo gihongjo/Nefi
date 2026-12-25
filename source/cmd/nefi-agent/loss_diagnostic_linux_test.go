@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"testing"
 	"time"
 
@@ -57,6 +58,7 @@ type lossReport struct {
 	CPUUS, ThrottledUS, Throttles, GCPauseNS, GCs                          uint64
 	Submitted, Failed, Read, Filtered, Sent, Dropped, Received, MaxPending uint64
 	PeakBytes                                                              int
+	RingBytes                                                              int
 	ReaderBufferBytes                                                      int
 	AllocatedBytes                                                         uint64
 	Wait, Policy, Proc, Semantic, Enqueue                                  latency
@@ -90,7 +92,13 @@ func TestLossDiagnostic(t *testing.T) {
 	defer control.Close()
 	var pid uint32
 	requireOK(t, json.NewDecoder(control).Decode(&pid))
-	loader, err := agentebpf.New()
+	var ringMiB int
+	if value := os.Getenv("NEFI_LOSS_RING_MIB"); value != "" {
+		var err error
+		ringMiB, err = strconv.Atoi(value)
+		requireOK(t, err)
+	}
+	loader, err := agentebpf.NewDiagnosticLoader(ringMiB)
 	requireOK(t, err)
 	defer loader.Close()
 	btf.FlushKernelSpec()
@@ -164,6 +172,7 @@ func splitReader(reader *ringbuf.Reader, report *lossReport, stop <-chan struct{
 func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.Loader, pid uint32) {
 	r := lossReport{lossCase: c}
 	reader := loader.DiagnosticReader()
+	r.RingBytes = reader.BufferSize()
 	pids := []uint32{pid}
 	if c.Children > 0 {
 		requireOK(t, loader.ReplaceAllowedPIDs(nil))
@@ -305,7 +314,7 @@ readLoop:
 				r.Proc.observe(uint64(time.Since(tick)))
 			}
 		}
-		peer := resolver.ResolveAddress(addr)
+		ns, name, kind := resolver.ResolvePeer(addr)
 		if c.Stage == "proc" {
 			continue
 		}
@@ -325,10 +334,6 @@ readLoop:
 		}
 		if sender == nil {
 			t.Fatal("invalid stage")
-		}
-		var ns, name, kind string
-		if peer != nil {
-			ns, name, kind = peer.Namespace, peer.PodName, model.EndpointKindWorkload
 		}
 		if !c.Light {
 			tick = time.Now()
