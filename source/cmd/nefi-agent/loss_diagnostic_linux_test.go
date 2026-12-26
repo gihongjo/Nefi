@@ -56,7 +56,7 @@ type lossReport struct {
 	BodyMode                                                               string
 	BodyOmitted, BodySubmitted, BodyDropped, BodyRead, MainBytes           uint64
 	PausedUS                                                               int64
-	GenerationUS, CaptureUS                                                int64
+	GenerationUS, SourceCPUUS, CaptureUS                                   int64
 	CPUUS, ThrottledUS, Throttles, GCPauseNS, GCs                          uint64
 	Submitted, Failed, Read, Filtered, Sent, Dropped, Received, MaxPending uint64
 	PeakBytes                                                              int
@@ -238,9 +238,9 @@ func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.L
 	}
 	done := make(chan error, 1)
 	go func() {
-		var elapsed int64
-		err := json.NewDecoder(control).Decode(&elapsed)
-		r.GenerationUS = elapsed
+		var timing trafficTiming
+		err := json.NewDecoder(control).Decode(&timing)
+		r.GenerationUS, r.SourceCPUUS = timing.ElapsedUS, timing.SourceCPUUS
 		flushErr := reader.Flush()
 		done <- errors.Join(err, flushErr)
 	}()
@@ -349,7 +349,15 @@ readLoop:
 			tick = time.Now()
 		}
 		md := parser.enrich(e, pod.PodName)
-		if !c.Body && md.HTTPMethod != "GET" {
+		if c.Mixed {
+			want := c.Size
+			if r.BodyMode == "off" {
+				want = 128
+			}
+			if len(e.Payload()) != want || md.HTTPMethod != "PUT" || md.HTTPContentType != "text/plain" {
+				t.Fatal("mixed header or body mode mismatch")
+			}
+		} else if !c.Body && md.HTTPMethod != "GET" {
 			t.Fatal("missing GET metadata")
 		}
 		if !c.Light {
@@ -398,6 +406,15 @@ readLoop:
 	requireOK(t, err)
 	r.Submitted = after.MainEventsSubmitted - before.MainEventsSubmitted
 	r.Failed = after.MainRingbufReserveFailed - before.MainRingbufReserveFailed
+	for dir, v := range after.IO[model.ProtoHTTP] {
+		prev := before.IO[model.ProtoHTTP][dir]
+		attempts := uint64(c.Events / 2)
+		failed := v.Failed - prev.Failed
+		if v.Submitted-prev.Submitted+failed != attempts || v.Bytes-prev.Bytes != attempts*uint64(c.Size) ||
+			v.FailedBytes-prev.FailedBytes != failed*uint64(c.Size) {
+			t.Fatalf("unaccounted HTTP I/O in direction %d", dir)
+		}
+	}
 	if c.Body {
 		r.BodyOmitted = after.BodyOmitted - before.BodyOmitted
 		r.BodySubmitted = after.BodySubmitted - before.BodySubmitted

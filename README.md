@@ -95,6 +95,7 @@ nefi takes none of these approaches. By attaching eBPF probes to kernel syscalls
 
 - [x] **Web UI**
   - Dashboard: per-endpoint request count, success rate, latency — live via WebSocket (1-minute window) or REST polling (other windows)
+  - Agents badge: [ring submission rates and socket I/O totals](support/docs/capture-reliability.ko.md) by node, protocol and direction (`GET /api/v1/agents`). These counters precede userspace filtering and are separate from request success rates.
   - Topology: interactive service graph (cytoscape.js + dagre), color-coded by success rate — refreshed every 10s via REST
   - Topology edges distinguish semantic HTTP/gRPC metrics from TCP-only connection hints and inferred Service backend edges
   - Settings: 6 themes, node/edge visual customization

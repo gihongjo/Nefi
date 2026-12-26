@@ -43,6 +43,25 @@ type nefiTraceConnStateT struct {
 	PrevBuf   [4]int8
 }
 
+type nefiTraceEventStatsT struct {
+	Io [14][2]struct {
+		Events struct {
+			Submitted uint64
+			Failed    uint64
+		}
+		Bytes       uint64
+		FailedBytes uint64
+	}
+	Grpc struct {
+		Submitted uint64
+		Failed    uint64
+	}
+	Ssl struct {
+		Submitted uint64
+		Failed    uint64
+	}
+}
+
 // loadNefiTrace returns the embedded CollectionSpec for nefiTrace.
 func loadNefiTrace() (*ebpf.CollectionSpec, error) {
 	reader := bytes.NewReader(_NefiTraceBytes)

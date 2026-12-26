@@ -67,6 +67,28 @@ func TestRegistryReplacesPreviousStreamForSameNode(t *testing.T) {
 	}
 }
 
+func TestSocketIOSnapshot(t *testing.T) {
+	r := New()
+	id := r.Connect("fixture")
+	row := &nefiv1.SocketIOStats{Protocol: 1, Direction: 1, Submitted: 8, Failed: 2, Bytes: 1 << 34, FailedBytes: 100}
+	r.RecordTelemetry(id, "node", &nefiv1.AgentTelemetry{SocketIo: []*nefiv1.SocketIOStats{row}})
+	row.Submitted = 0
+	s := r.Snapshot()[0].Telemetry.SocketIO
+	if len(s) != 1 || s[0].Protocol != "HTTP" || s[0].Direction != "recv" || s[0].Submitted != 8 || s[0].Bytes != 1<<34 {
+		t.Fatalf("invalid snapshot: %+v", s)
+	}
+	s[0].Failed = 42
+	if r.Snapshot()[0].Telemetry.SocketIO[0].Failed != 2 {
+		t.Fatal("aliased snapshot")
+	}
+	for _, rows := range [][]*nefiv1.SocketIOStats{nil, {nil}, {row, row}, {{Protocol: 257}}, {{Protocol: 1, Direction: 2}}} {
+		r.RecordTelemetry(id, "node", &nefiv1.AgentTelemetry{SocketIo: rows})
+		if len(r.Snapshot()[0].Telemetry.SocketIO) != 0 {
+			t.Fatal("retained or published invalid measurements")
+		}
+	}
+}
+
 func TestRegistryRecordsTelemetry(t *testing.T) {
 	r := New()
 

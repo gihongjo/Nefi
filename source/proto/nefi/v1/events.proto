@@ -115,6 +115,17 @@ message AgentTelemetry {
   uint64 http_body_submitted = 31;
   uint64 http_body_dropped = 32;
   uint64 http_body_read = 33;
+  // Cumulative, pre-userspace-policy syscall observations. Excludes uprobes.
+  repeated SocketIOStats socket_io = 34;
+}
+
+message SocketIOStats {
+  uint32 protocol = 1;   // BPF protocol ID
+  uint32 direction = 2;  // 0 send, 1 receive
+  uint64 submitted = 3;
+  uint64 failed = 4;
+  uint64 bytes = 5;      // syscall return values, including failed submissions
+  uint64 failed_bytes = 6;
 }
 
 message GRPCUprobeTargetStatus {

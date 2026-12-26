@@ -53,6 +53,27 @@ struct body_record {
 	char bytes[MAX_MSG_SIZE];
 };
 
+// Only shorten a record if the entire CRLF terminator is present in the
+// same prefix we will submit. Never interpret a partial header as complete.
+#define HTTP_HEADER_LIMIT 256
+#define HTTP_HEADER_FLAG 0x8000
+static __noinline u32 short_http_header(struct data_event_t *event, u64 buf)
+{
+	u32 key = 0;
+	if (bpf_map_lookup_elem(&body_rings, &key))
+		return 0;
+	if (bpf_probe_read_user(event->msg, HTTP_HEADER_LIMIT, (void *)buf))
+		return 0;
+	u32 window = 0;
+#pragma clang loop unroll(disable)
+	for (u32 i = 0; i < HTTP_HEADER_LIMIT; i++) {
+		window = (window << 8) | (u8)event->msg[i];
+		if (window == 0x0d0a0d0a)
+			return i + 1;
+	}
+	return 0;
+}
+
 // Return the status of the primary submission only. Never reserve a body
 // before its metadata has been committed, or copy into a full ring.
 static __always_inline long output_continuation(struct data_event_t *event, u64 buf)

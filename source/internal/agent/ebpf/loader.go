@@ -200,13 +200,24 @@ func decodeEvent(e *model.DataEvent, b []byte) error {
 	}
 	size := binary.LittleEndian.Uint32(b[16:])
 	capture := binary.LittleEndian.Uint16(b[45:])
-	if capture != model.CaptureInline && (capture > model.CaptureBodyID || size < model.MaxMsgSize ||
-		model.Protocol(b[21]) != model.ProtoHTTP || model.MsgType(b[22]) != model.MsgUnknown) {
-		return fmt.Errorf("invalid continuation: capture=%d protocol=%d msg_size=%d", capture, b[21], size)
-	}
 	n := model.RecordBytes(size, capture)
 	if len(b) != header+int(n) {
 		return fmt.Errorf("event size %d inconsistent with msg_size %d", len(b), size)
+	}
+	if capture != model.CaptureInline {
+		if size < model.MaxMsgSize || model.Protocol(b[21]) != model.ProtoHTTP {
+			return fmt.Errorf("invalid HTTP capture: protocol=%d msg_size=%d", b[21], size)
+		}
+		switch capture {
+		case model.CaptureBodyID, model.CaptureOmitted:
+			if model.MsgType(b[22]) != model.MsgUnknown {
+				return fmt.Errorf("invalid HTTP continuation type %d", b[22])
+			}
+		default:
+			if n < 4 || string(b[len(b)-4:]) != "\r\n\r\n" {
+				return fmt.Errorf("invalid HTTP header capture %d", capture)
+			}
+		}
 	}
 	// Erase only the previously populated tail on a long-to-short transition.
 	if prev := model.RecordBytes(e.MsgSize, e.Capture); prev > n {

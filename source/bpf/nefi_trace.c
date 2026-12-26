@@ -33,13 +33,6 @@ typedef short          s16;
 #define AF_INET 2
 #define AF_INET6 10
 
-#define EVENT_STAT_MAIN_SUBMITTED       0
-#define EVENT_STAT_MAIN_RESERVE_FAILED  1
-#define EVENT_STAT_GRPC_SUBMITTED       2
-#define EVENT_STAT_GRPC_RESERVE_FAILED  3
-#define EVENT_STAT_SSL_SUBMITTED        4
-#define EVENT_STAT_SSL_RESERVE_FAILED   5
-#define EVENT_STAT_MAX                  6
 #define PROTOCOL_ENABLE_MASK_KEY        0
 #define MYSQL_DEFAULT_PORT              3306
 
@@ -98,7 +91,7 @@ struct data_event_t {
 	char comm[16];
 	u32  remote_ip;   // host byte order (bpf_ntohl applied)
 	u16  remote_port; // host byte order (bpf_ntohs applied)
-	u16  capture; // 0 inline, 1 omitted, 2 body ID (offset 45)
+	u16  capture; // offset 45: inline, continuation, or flagged HTTP header length
 	u8   remote_family; // AF_INET / AF_INET6; 0 if unknown
 	u8   remote_addr[16]; // network byte order; first 4 bytes for AF_INET
 	char msg[MAX_MSG_SIZE];
@@ -184,12 +177,8 @@ struct {
 #include "include/nefi_ring.h"
 #include "include/nefi_http_body.h"
 
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, EVENT_STAT_MAX);
-	__type(key, u32);
-	__type(value, u64);
-} event_stats SEC(".maps");
+#include "include/nefi_stats.h"
+_Static_assert(PROTO_TLS + 1 == IO_PROTOCOLS, "update socket protocol counters");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -285,13 +274,6 @@ static __always_inline void allow_pid(u32 pid)
 {
 	u8 value = 1;
 	bpf_map_update_elem(&allowed_pids, &pid, &value, BPF_ANY);
-}
-
-static __always_inline void inc_event_stat(u32 key)
-{
-	u64 *value = bpf_map_lookup_elem(&event_stats, &key);
-	if (value)
-		(*value)++;
 }
 
 // Protocol zero is never enabled. Reserve its bit for inline debug capture.
@@ -983,6 +965,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	// ── Phase 1: protocol inference on a small stack buffer ──
 	// Only populate the larger scratch record after protocol filtering.
 	// A vector syscall returns a total across discontiguous buffers.
+	const u64 io_bytes = bytes;
 	if (!a->body && a->segment_len && bytes > a->segment_len)
 		bytes = a->segment_len;
 	char probe[PROBE_BUF_SIZE];
@@ -1082,7 +1065,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	// ── Phase 2: build the captured prefix and publish it atomically ──
 	struct data_event_t *event = begin_event();
 	if (!event) {
-		inc_event_stat(EVENT_STAT_MAIN_RESERVE_FAILED);
+		count_io(proto, direction, io_bytes, -1);
 		return 0;
 	}
 
@@ -1114,11 +1097,20 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	event->capture = 0;
 
 	long ret;
-	if (proto == PROTO_HTTP && mtype == MSG_UNKNOWN && bytes >= MAX_MSG_SIZE &&
-	    !a->segment_len && !(proto_mask & HTTP_FORCE_INLINE) && !probe_status &&
-	    !http_start(probe)) {
-		ret = output_continuation(event, a->buf);
-		goto submitted;
+	if (proto == PROTO_HTTP && bytes >= MAX_MSG_SIZE && !a->segment_len &&
+	    !(proto_mask & HTTP_FORCE_INLINE) && !probe_status) {
+		if (http_start(probe)) {
+			u32 end = short_http_header(event, a->buf);
+			if (end >= 4 && end <= HTTP_HEADER_LIMIT) {
+				event->capture = HTTP_HEADER_FLAG | end;
+				ret = bpf_ringbuf_output(&events, event,
+					__builtin_offsetof(struct data_event_t, msg) + end, 0);
+				goto submitted;
+			}
+		} else if (mtype == MSG_UNKNOWN) {
+			ret = output_continuation(event, a->buf);
+			goto submitted;
+		}
 	}
 	if (split_body_len) {
 		__builtin_memcpy(event->msg, probe, PROBE_BUF_SIZE);
@@ -1139,10 +1131,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 
 	ret = output_event(event);
 submitted:
-	if (ret)
-		inc_event_stat(EVENT_STAT_MAIN_RESERVE_FAILED);
-	else
-		inc_event_stat(EVENT_STAT_MAIN_SUBMITTED);
+	count_io(proto, direction, io_bytes, ret);
 	return 0;
 }
 

@@ -33,6 +33,19 @@ type lossCase struct {
 	PauseMS                            int
 	Split                              bool
 	Body                               bool
+	Mixed                              bool
+}
+
+type trafficTiming struct {
+	ElapsedUS, SourceCPUUS int64
+}
+
+// Socket tracepoints run in the source's context, outside the agent cgroup.
+// RUSAGE_SELF excludes the separate collector process sharing this cgroup.
+func sourceCPU(t *testing.T, who int) int64 {
+	var usage unix.Rusage
+	requireOK(t, unix.Getrusage(who, &usage))
+	return (usage.Utime.Nano() + usage.Stime.Nano()) / 1000
 }
 
 func requireOK(t *testing.T, err error) {
@@ -63,11 +76,17 @@ func TestLossSource(t *testing.T) {
 		} else {
 			requireOK(t, err)
 		}
+		var timing trafficTiming
 		if c.Children > 0 {
-			requireOK(t, out.Encode(childTraffic(t, c, out, in)))
+			before := sourceCPU(t, unix.RUSAGE_CHILDREN)
+			timing.ElapsedUS = childTraffic(t, c, out, in)
+			timing.SourceCPUUS = sourceCPU(t, unix.RUSAGE_CHILDREN) - before
 		} else {
-			requireOK(t, out.Encode(generateTraffic(t, c, 0)))
+			before := sourceCPU(t, unix.RUSAGE_SELF)
+			timing.ElapsedUS = generateTraffic(t, c, 0)
+			timing.SourceCPUUS = sourceCPU(t, unix.RUSAGE_SELF) - before
 		}
+		requireOK(t, out.Encode(timing))
 	}
 }
 
@@ -167,6 +186,13 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 	}
 	copy(buf, "GET /00000000 HTTP/1.1\r\nHost: fixture\r\nX: ")
 	copy(buf[len(buf)-4:], "\r\n\r\n")
+	if c.Mixed {
+		if c.Size != 4096 || c.Body {
+			t.Fatal("invalid mixed fixture")
+		}
+		copy(buf, "PUT /00000000 HTTP/1.1\r\nHost: fixture\r\nContent-Length: 3968\r\nContent-Type: text/plain\r\nX: ")
+		copy(buf[124:], "\r\n\r\n")
+	}
 	// Each PUT occupies 50 contiguous 4 KiB I/Os: a padded header followed
 	// by exactly 49 body segments. Reuse the connection for the next PUT.
 	const header = "PUT /00000000 HTTP/1.1\r\nHost: fixture\r\nContent-Length: 200704\r\nX: "

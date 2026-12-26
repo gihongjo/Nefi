@@ -68,13 +68,6 @@ struct sockaddr_in6 {
 #define MSG_REQUEST  1
 #define MSG_RESPONSE 2
 
-#define EVENT_STAT_MAIN_SUBMITTED       0
-#define EVENT_STAT_MAIN_RESERVE_FAILED  1
-#define EVENT_STAT_GRPC_SUBMITTED       2
-#define EVENT_STAT_GRPC_RESERVE_FAILED  3
-#define EVENT_STAT_SSL_SUBMITTED        4
-#define EVENT_STAT_SSL_RESERVE_FAILED   5
-#define EVENT_STAT_MAX                  6
 
 // ─── data_event_t: exact same packed layout as nefi_trace.c ─────
 // Total size: 8+4+4+4+1+1+1+16+4+2+2+1+16+4096 = 4160 bytes
@@ -192,12 +185,7 @@ struct {
 } events SEC(".maps");
 #include "include/nefi_ring.h"
 
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, EVENT_STAT_MAX);
-	__type(key, u32);
-	__type(value, u64);
-} event_stats SEC(".maps");
+#include "include/nefi_stats.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -332,11 +320,11 @@ static __always_inline int is_allowed_target(u32 pid)
 	return is_allowed_cgroup();
 }
 
-static __always_inline void inc_event_stat(u32 key)
+static __always_inline void count_ssl(long ret)
 {
-	u64 *value = bpf_map_lookup_elem(&event_stats, &key);
-	if (value)
-		(*value)++;
+	struct event_stats_t *stats = cpu_stats();
+	if (stats)
+		count_submission(&stats->ssl, ret);
 }
 
 // ─── Go register-ABI macros ──────────────────────────────────────
@@ -449,7 +437,7 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 
 	struct data_event_t *event = begin_event();
 	if (!event) {
-		inc_event_stat(EVENT_STAT_SSL_RESERVE_FAILED);
+		count_ssl(-1);
 		return 0;
 	}
 
@@ -486,10 +474,7 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 
 	bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)buf_addr);
 
-	if (output_event(event))
-		inc_event_stat(EVENT_STAT_SSL_RESERVE_FAILED);
-	else
-		inc_event_stat(EVENT_STAT_SSL_SUBMITTED);
+	count_ssl(output_event(event));
 	return 0;
 }
 

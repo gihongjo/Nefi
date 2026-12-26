@@ -411,8 +411,10 @@ type AgentTelemetry struct {
 	HttpBodySubmitted uint64 `protobuf:"varint,31,opt,name=http_body_submitted,json=httpBodySubmitted,proto3" json:"http_body_submitted,omitempty"`
 	HttpBodyDropped   uint64 `protobuf:"varint,32,opt,name=http_body_dropped,json=httpBodyDropped,proto3" json:"http_body_dropped,omitempty"`
 	HttpBodyRead      uint64 `protobuf:"varint,33,opt,name=http_body_read,json=httpBodyRead,proto3" json:"http_body_read,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Cumulative, pre-userspace-policy syscall observations. Excludes uprobes.
+	SocketIo      []*SocketIOStats `protobuf:"bytes,34,rep,name=socket_io,json=socketIo,proto3" json:"socket_io,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AgentTelemetry) Reset() {
@@ -676,6 +678,97 @@ func (x *AgentTelemetry) GetHttpBodyRead() uint64 {
 	return 0
 }
 
+func (x *AgentTelemetry) GetSocketIo() []*SocketIOStats {
+	if x != nil {
+		return x.SocketIo
+	}
+	return nil
+}
+
+type SocketIOStats struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Protocol      uint32                 `protobuf:"varint,1,opt,name=protocol,proto3" json:"protocol,omitempty"`   // BPF protocol ID
+	Direction     uint32                 `protobuf:"varint,2,opt,name=direction,proto3" json:"direction,omitempty"` // 0 send, 1 receive
+	Submitted     uint64                 `protobuf:"varint,3,opt,name=submitted,proto3" json:"submitted,omitempty"`
+	Failed        uint64                 `protobuf:"varint,4,opt,name=failed,proto3" json:"failed,omitempty"`
+	Bytes         uint64                 `protobuf:"varint,5,opt,name=bytes,proto3" json:"bytes,omitempty"` // syscall return values, including failed submissions
+	FailedBytes   uint64                 `protobuf:"varint,6,opt,name=failed_bytes,json=failedBytes,proto3" json:"failed_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SocketIOStats) Reset() {
+	*x = SocketIOStats{}
+	mi := &file_nefi_v1_events_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SocketIOStats) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SocketIOStats) ProtoMessage() {}
+
+func (x *SocketIOStats) ProtoReflect() protoreflect.Message {
+	mi := &file_nefi_v1_events_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SocketIOStats.ProtoReflect.Descriptor instead.
+func (*SocketIOStats) Descriptor() ([]byte, []int) {
+	return file_nefi_v1_events_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SocketIOStats) GetProtocol() uint32 {
+	if x != nil {
+		return x.Protocol
+	}
+	return 0
+}
+
+func (x *SocketIOStats) GetDirection() uint32 {
+	if x != nil {
+		return x.Direction
+	}
+	return 0
+}
+
+func (x *SocketIOStats) GetSubmitted() uint64 {
+	if x != nil {
+		return x.Submitted
+	}
+	return 0
+}
+
+func (x *SocketIOStats) GetFailed() uint64 {
+	if x != nil {
+		return x.Failed
+	}
+	return 0
+}
+
+func (x *SocketIOStats) GetBytes() uint64 {
+	if x != nil {
+		return x.Bytes
+	}
+	return 0
+}
+
+func (x *SocketIOStats) GetFailedBytes() uint64 {
+	if x != nil {
+		return x.FailedBytes
+	}
+	return 0
+}
+
 type GRPCUprobeTargetStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// target is namespace/workload when Kubernetes metadata is available.
@@ -692,7 +785,7 @@ type GRPCUprobeTargetStatus struct {
 
 func (x *GRPCUprobeTargetStatus) Reset() {
 	*x = GRPCUprobeTargetStatus{}
-	mi := &file_nefi_v1_events_proto_msgTypes[2]
+	mi := &file_nefi_v1_events_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -704,7 +797,7 @@ func (x *GRPCUprobeTargetStatus) String() string {
 func (*GRPCUprobeTargetStatus) ProtoMessage() {}
 
 func (x *GRPCUprobeTargetStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_nefi_v1_events_proto_msgTypes[2]
+	mi := &file_nefi_v1_events_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -717,7 +810,7 @@ func (x *GRPCUprobeTargetStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GRPCUprobeTargetStatus.ProtoReflect.Descriptor instead.
 func (*GRPCUprobeTargetStatus) Descriptor() ([]byte, []int) {
-	return file_nefi_v1_events_proto_rawDescGZIP(), []int{2}
+	return file_nefi_v1_events_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *GRPCUprobeTargetStatus) GetTarget() string {
@@ -811,7 +904,7 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"remoteAddr\x1aE\n" +
 	"\x17SemanticAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xa4\x0e\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xd9\x0e\n" +
 	"\x0eAgentTelemetry\x12\x1f\n" +
 	"\vevents_read\x18\x01 \x01(\x04R\n" +
 	"eventsRead\x12'\n" +
@@ -848,10 +941,18 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"\x11http_body_omitted\x18\x1e \x01(\x04R\x0fhttpBodyOmitted\x12.\n" +
 	"\x13http_body_submitted\x18\x1f \x01(\x04R\x11httpBodySubmitted\x12*\n" +
 	"\x11http_body_dropped\x18  \x01(\x04R\x0fhttpBodyDropped\x12$\n" +
-	"\x0ehttp_body_read\x18! \x01(\x04R\fhttpBodyRead\x1aK\n" +
+	"\x0ehttp_body_read\x18! \x01(\x04R\fhttpBodyRead\x123\n" +
+	"\tsocket_io\x18\" \x03(\v2\x16.nefi.v1.SocketIOStatsR\bsocketIo\x1aK\n" +
 	"\x1dGrpcUprobeFailureReasonsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xa4\x01\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xb8\x01\n" +
+	"\rSocketIOStats\x12\x1a\n" +
+	"\bprotocol\x18\x01 \x01(\rR\bprotocol\x12\x1c\n" +
+	"\tdirection\x18\x02 \x01(\rR\tdirection\x12\x1c\n" +
+	"\tsubmitted\x18\x03 \x01(\x04R\tsubmitted\x12\x16\n" +
+	"\x06failed\x18\x04 \x01(\x04R\x06failed\x12\x14\n" +
+	"\x05bytes\x18\x05 \x01(\x04R\x05bytes\x12!\n" +
+	"\ffailed_bytes\x18\x06 \x01(\x04R\vfailedBytes\"\xa4\x01\n" +
 	"\x16GRPCUprobeTargetStatus\x12\x16\n" +
 	"\x06target\x18\x01 \x01(\tR\x06target\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x16\n" +
@@ -871,24 +972,26 @@ func file_nefi_v1_events_proto_rawDescGZIP() []byte {
 	return file_nefi_v1_events_proto_rawDescData
 }
 
-var file_nefi_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_nefi_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_nefi_v1_events_proto_goTypes = []any{
 	(*TraceEvent)(nil),             // 0: nefi.v1.TraceEvent
 	(*AgentTelemetry)(nil),         // 1: nefi.v1.AgentTelemetry
-	(*GRPCUprobeTargetStatus)(nil), // 2: nefi.v1.GRPCUprobeTargetStatus
-	nil,                            // 3: nefi.v1.TraceEvent.SemanticAttributesEntry
-	nil,                            // 4: nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
+	(*SocketIOStats)(nil),          // 2: nefi.v1.SocketIOStats
+	(*GRPCUprobeTargetStatus)(nil), // 3: nefi.v1.GRPCUprobeTargetStatus
+	nil,                            // 4: nefi.v1.TraceEvent.SemanticAttributesEntry
+	nil,                            // 5: nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
 }
 var file_nefi_v1_events_proto_depIdxs = []int32{
 	1, // 0: nefi.v1.TraceEvent.agent_telemetry:type_name -> nefi.v1.AgentTelemetry
-	3, // 1: nefi.v1.TraceEvent.semantic_attributes:type_name -> nefi.v1.TraceEvent.SemanticAttributesEntry
-	4, // 2: nefi.v1.AgentTelemetry.grpc_uprobe_failure_reasons:type_name -> nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
-	2, // 3: nefi.v1.AgentTelemetry.grpc_uprobe_targets:type_name -> nefi.v1.GRPCUprobeTargetStatus
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	4, // 1: nefi.v1.TraceEvent.semantic_attributes:type_name -> nefi.v1.TraceEvent.SemanticAttributesEntry
+	5, // 2: nefi.v1.AgentTelemetry.grpc_uprobe_failure_reasons:type_name -> nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
+	3, // 3: nefi.v1.AgentTelemetry.grpc_uprobe_targets:type_name -> nefi.v1.GRPCUprobeTargetStatus
+	2, // 4: nefi.v1.AgentTelemetry.socket_io:type_name -> nefi.v1.SocketIOStats
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_nefi_v1_events_proto_init() }
@@ -902,7 +1005,7 @@ func file_nefi_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nefi_v1_events_proto_rawDesc), len(file_nefi_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

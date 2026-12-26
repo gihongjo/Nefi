@@ -49,9 +49,9 @@ def test_worker(kubectl, node, template, binary, count, burst):
         print(result, flush=True)
         subprocess.run(kubectl + ["wait", "--for=jsonpath={.status.phase}=Succeeded",
                        name, "--timeout=10s"], check=True)
-        cases = ["full", "partial"]
+        cases = ["full", "partial", "full/body"]
         if burst:
-            cases.append("full/burst")
+            cases.extend(["full/burst", "full/retry-capacity"])
         for case in cases:
             if result.count(f"--- PASS: TestLiveCapture/{case} (") != count:
                 raise RuntimeError(f"{node}: incomplete live capture check: {case}")

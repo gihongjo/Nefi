@@ -20,6 +20,25 @@ type sslTraceConnInfoT struct {
 	Pad          uint8
 }
 
+type sslTraceEventStatsT struct {
+	Io [14][2]struct {
+		Events struct {
+			Submitted uint64
+			Failed    uint64
+		}
+		Bytes       uint64
+		FailedBytes uint64
+	}
+	Grpc struct {
+		Submitted uint64
+		Failed    uint64
+	}
+	Ssl struct {
+		Submitted uint64
+		Failed    uint64
+	}
+}
+
 type sslTraceSslBufArgsT struct {
 	Buf uint64
 	Ssl uint64

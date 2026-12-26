@@ -10,6 +10,7 @@ import (
 
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/gihongjo/nefi/internal/model"
+	"github.com/gihongjo/nefi/internal/semantic/httpparse"
 )
 
 func TestContinuationDecode(t *testing.T) {
@@ -52,6 +53,22 @@ func TestContinuationDecode(t *testing.T) {
 	}
 }
 
+func TestShortHeaderDecodeRejectsCorruption(t *testing.T) {
+	var e model.DataEvent
+	b := make([]byte, 64+257)
+	b[21] = byte(model.ProtoHTTP)
+	binary.LittleEndian.PutUint32(b[16:], 4096)
+	for _, n := range []int{3, 64, 257} {
+		binary.LittleEndian.PutUint16(b[45:], model.CaptureHTTPHeader|uint16(n))
+		if n == 257 {
+			copy(b[len(b)-4:], "\r\n\r\n")
+		}
+		if decodeEvent(&e, b[:64+n]) == nil || e != (model.DataEvent{}) {
+			t.Fatalf("accepted invalid header of %d bytes", n)
+		}
+	}
+}
+
 func liveBody(t *testing.T, l *Loader, tx, rx net.Conn) {
 	t.Helper()
 	must := func(err error) {
@@ -86,16 +103,38 @@ func liveBody(t *testing.T, l *Loader, tx, rx net.Conn) {
 			if want == model.CaptureInline && !bytes.Equal(e.Payload(), data) {
 				t.Fatal("header candidate modified")
 			}
+			if want&model.CaptureHTTPHeader != 0 {
+				original, trimmed := httpparse.Parse(data), httpparse.Parse(e.Payload())
+				if original == nil || trimmed == nil || *original != *trimmed || !bytes.Equal(e.Payload(), data[:want-model.CaptureHTTPHeader]) {
+					t.Fatal("short header changed HTTP semantics")
+				}
+			}
 			ids[i], _ = e.BodyID()
 		}
 		return ids
 	}
 	transfer(model.CaptureOmitted)
+	for _, start := range []string{"PUT /items?id=7 HTTP/1.1", "HTTP/1.1 202 Accepted"} {
+		for _, end := range []int{128, 255, 256, 257, 4096} {
+			for i := range data {
+				data[i] = 'x'
+			}
+			copy(data, start+"\r\nHost: fixture\r\nContent-Type: text/plain\r\nContent-Length: 512\r\nX: ")
+			copy(data[end-4:], "\r\n\r\n")
+			want := model.CaptureInline
+			if end <= 256 {
+				want = model.CaptureHTTPHeader | uint16(end)
+			}
+			transfer(want)
+		}
+	}
 	r, err := l.openBodyRing(1)
 	must(err)
 	defer r.ring.Close()
 	defer r.Close()
 	r.SetDeadline(deadline)
+	copy(data[124:], "\r\n\r\n")
+	transfer(model.CaptureInline)
 	before, err := l.BPFStats()
 	must(err)
 	must(l.ReplaceAllowedPIDs(nil))

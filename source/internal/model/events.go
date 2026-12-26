@@ -132,15 +132,23 @@ const (
 	CaptureBodyID
 )
 
+const (
+	CaptureHTTPHeader uint16 = 0x8000
+	HTTPHeaderLimit          = 256
+)
+
 // RecordBytes is the tail length on the main ring, not the I/O size.
 func RecordBytes(size uint32, capture uint16) uint32 {
 	switch capture {
-	case CaptureOmitted:
-		return 0
+	case CaptureInline:
+		return min(size, MaxMsgSize)
 	case CaptureBodyID:
 		return 8
 	default:
-		return min(size, MaxMsgSize)
+		if capture >= CaptureHTTPHeader+4 && capture <= CaptureHTTPHeader+HTTPHeaderLimit {
+			return uint32(capture - CaptureHTTPHeader)
+		}
+		return 0
 	}
 }
 
@@ -154,10 +162,10 @@ func (e *DataEvent) BodyID() (uint64, bool) {
 
 // Payload never exposes a correlation ID or a previous record's bytes.
 func (e *DataEvent) Payload() []byte {
-	if e.Capture != CaptureInline {
+	if e.Capture == CaptureBodyID || e.Capture == CaptureOmitted {
 		return nil
 	}
-	return e.Msg[:min(e.MsgSize, MaxMsgSize)]
+	return e.Msg[:RecordBytes(e.MsgSize, e.Capture)]
 }
 
 // DirectionString returns "SEND" or "RECV".

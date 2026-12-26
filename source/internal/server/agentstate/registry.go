@@ -3,11 +3,13 @@ package agentstate
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
+	"github.com/gihongjo/nefi/internal/model"
 )
 
 const defaultMaxEntries = 128
@@ -44,6 +46,7 @@ type Telemetry struct {
 	CreatedAtUnix               int64
 	BPFMainEventsSubmitted      uint64
 	BPFMainRingbufReserveFailed uint64
+	SocketIO                    []SocketIO
 	HTTPBodyRingMiB             uint32
 	HTTPBodyOmitted             uint64
 	HTTPBodySubmitted           uint64
@@ -61,6 +64,37 @@ type Telemetry struct {
 	GRPCUprobeTargets           []GRPCUprobeTargetStatus
 	GRPCUprobeTargetsTruncated  bool
 	UnavailableCaptureGroups    []string
+}
+
+type SocketIO struct {
+	Protocol    string `json:"protocol"`
+	Direction   string `json:"direction"`
+	Submitted   uint64 `json:"submitted"`
+	Failed      uint64 `json:"failed"`
+	Bytes       uint64 `json:"bytes"`
+	FailedBytes uint64 `json:"failed_bytes"`
+}
+
+// Accept at most one entry for each known protocol and direction. Do not
+// publish a partial table as a complete measurement.
+func socketIO(rows []*nefiv1.SocketIOStats) []SocketIO {
+	var seen [model.ProtoTLS + 1][2]bool
+	if len(rows) == 0 || len(rows) > int(model.ProtoTLS)*2 {
+		return nil
+	}
+	out := make([]SocketIO, 0, len(rows))
+	for _, r := range rows {
+		if r == nil || r.Protocol == 0 || r.Protocol > uint32(model.ProtoTLS) ||
+			r.Direction > 1 || seen[r.Protocol][r.Direction] || r.FailedBytes > r.Bytes {
+			return nil
+		}
+		seen[r.Protocol][r.Direction] = true
+		out = append(out, SocketIO{
+			Protocol: model.Protocol(r.Protocol).String(), Direction: [2]string{"send", "recv"}[r.Direction],
+			Submitted: r.Submitted, Failed: r.Failed, Bytes: r.Bytes, FailedBytes: r.FailedBytes,
+		})
+	}
+	return out
 }
 
 type GRPCUprobeTargetStatus struct {
@@ -176,6 +210,7 @@ func (r *Registry) RecordTelemetry(id, nodeName string, telemetry *nefiv1.AgentT
 		CreatedAtUnix:               telemetry.CreatedAtUnix,
 		BPFMainEventsSubmitted:      telemetry.BpfMainEventsSubmitted,
 		BPFMainRingbufReserveFailed: telemetry.BpfMainRingbufReserveFailed,
+		SocketIO:                    socketIO(telemetry.SocketIo),
 		HTTPBodyRingMiB:             telemetry.HttpBodyRingMib,
 		HTTPBodyOmitted:             telemetry.HttpBodyOmitted,
 		HTTPBodySubmitted:           telemetry.HttpBodySubmitted,
@@ -257,7 +292,9 @@ func (r *Registry) Snapshot() []Status {
 
 	out := make([]Status, 0, len(r.agents))
 	for _, agent := range r.agents {
-		out = append(out, *agent)
+		status := *agent
+		status.Telemetry.SocketIO = slices.Clone(status.Telemetry.SocketIO)
+		out = append(out, status)
 	}
 	sortStatuses(out)
 	return out

@@ -58,6 +58,13 @@
       + (t?.bpf_ssl_events_submitted || 0);
   }
 
+  function submissionRate(row) {
+    const total = row.submitted + row.failed;
+    if (!total) return '—';
+    const rate = (100 * row.submitted / total).toFixed(3);
+    return row.failed && rate === '100.000' ? '<100%' : `${rate}%`;
+  }
+
   function bpfReserveFailed(t) {
     return (t?.bpf_main_ringbuf_reserve_failed || 0)
       + (t?.bpf_grpc_ringbuf_reserve_failed || 0)
@@ -114,14 +121,42 @@
   onDestroy(() => clearInterval(pollTimer));
 </script>
 
-<div
-  class="agent-badge"
-  class:healthy={loaded && !hasProblems()}
-  class:degraded={loaded && hasProblems()}
-  title={titleText()}
->
-  Agents {loaded ? `${connected}/${total}` : '...'}
-</div>
+<details class="io-stats">
+  <summary
+    class="agent-badge"
+    class:healthy={loaded && !hasProblems()}
+    class:degraded={loaded && hasProblems()}
+    title={titleText()}
+  >
+    Agents {loaded ? `${connected}/${total}` : '...'}
+  </summary>
+  <div class="coverage-info">
+    <strong>기본 링 제출률 · Agent 시작 이후 누계</strong>
+    <div>커널에서 분류한 I/O 기준 · 최종 프로세스 필터 적용 전</div>
+    {#each agents.filter(a => a.connected) as a}
+      <p>{a.node_name || a.peer_addr || a.id}</p>
+      {#if a.telemetry?.bpf_stats_last_error || !a.telemetry?.socket_io?.length}
+        <div>측정값 없음</div>
+      {:else}
+        <table>
+          <thead><tr><th>프로토콜</th><th>제출률</th><th>성공</th><th>실패</th><th>전체 B</th><th>실패 B</th></tr></thead>
+          <tbody>
+            {#each a.telemetry.socket_io as row}
+              <tr class:loss={row.failed > 0}>
+                <td>{row.protocol} {row.direction === 'send' ? '송신' : '수신'}</td>
+                <td>{submissionRate(row)}</td>
+                <td>{row.submitted.toLocaleString()}</td><td>{row.failed.toLocaleString()}</td>
+                <td>{row.bytes.toLocaleString()}</td><td>{row.failed_bytes.toLocaleString()}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    {:else}
+      <div>연결된 Agent 없음</div>
+    {/each}
+  </div>
+</details>
 {#if partial.length}
   <details class="coverage">
     <summary>부분 수집 · {partial.length}개 노드</summary>
@@ -141,13 +176,19 @@
 {/if}
 
 <style>
-  .coverage {
+  .io-stats, .coverage {
     position: relative;
     align-self: flex-end;
     margin-bottom: 2px;
     color: #fcd34d;
     font-size: 12px;
   }
+  .io-stats summary { cursor: pointer; }
+  .io-stats .coverage-info { width: min(570px, 78vw); border-color: #475569; }
+  table { width: 100%; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  th, td { padding: 2px 4px; }
+  th:first-child, td:first-child { text-align: left; }
+  .loss { color: #fca5a5; }
   .coverage summary {
     cursor: pointer;
     padding: 4px 9px;

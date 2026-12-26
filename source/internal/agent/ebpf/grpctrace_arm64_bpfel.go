@@ -12,6 +12,25 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type grpcTraceEventStatsT struct {
+	Io [14][2]struct {
+		Events struct {
+			Submitted uint64
+			Failed    uint64
+		}
+		Bytes       uint64
+		FailedBytes uint64
+	}
+	Grpc struct {
+		Submitted uint64
+		Failed    uint64
+	}
+	Ssl struct {
+		Submitted uint64
+		Failed    uint64
+	}
+}
+
 // loadGrpcTrace returns the embedded CollectionSpec for grpcTrace.
 func loadGrpcTrace() (*ebpf.CollectionSpec, error) {
 	reader := bytes.NewReader(_GrpcTraceBytes)

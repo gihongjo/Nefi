@@ -11,6 +11,7 @@ import (
 
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
 	agentebpf "github.com/gihongjo/nefi/internal/agent/ebpf"
+	"github.com/gihongjo/nefi/internal/model"
 )
 
 // Correlate a loss with a telemetry window, without timing each event,
@@ -18,6 +19,7 @@ import (
 type lossMonitor struct {
 	previous lossSample
 	cpuPath  string
+	io       [model.ProtoTLS + 1][2]struct{ failed, bytes uint64 }
 }
 
 type lossSample struct {
@@ -93,6 +95,20 @@ func (m *lossMonitor) sample(t *nefiv1.AgentTelemetry, peak agentebpf.RingPeak) 
 	}
 	prev := m.previous
 	m.previous = now
+	// Attribute failed submissions directly, not from the surviving head
+	// record. Only emit rows that changed during this telemetry window.
+	for _, row := range t.SocketIo {
+		if row == nil || row.Protocol >= uint32(len(m.io)) || row.Direction > 1 {
+			continue
+		}
+		v := &m.io[row.Protocol][row.Direction]
+		if row.Failed > v.failed && row.FailedBytes >= v.bytes {
+			log.Printf("[capture-io-loss] protocol=%s direction=%s failed=%d failed_bytes=%d",
+				model.Protocol(row.Protocol), [2]string{"send", "recv"}[row.Direction],
+				row.Failed-v.failed, row.FailedBytes-v.bytes)
+		}
+		v.failed, v.bytes = row.Failed, row.FailedBytes
+	}
 	if now.main == prev.main && now.grpc == prev.grpc && now.ssl == prev.ssl {
 		return
 	}

@@ -230,6 +230,7 @@ func TestGetAgentsIncludesTelemetryAndServerMetrics(t *testing.T) {
 				CreatedAtUnix:               456,
 				BPFMainEventsSubmitted:      11,
 				BPFMainRingbufReserveFailed: 1,
+				SocketIO:                    []agentstate.SocketIO{{Protocol: "HTTP", Direction: "send", Submitted: 11, Failed: 1, Bytes: 8192, FailedBytes: 4096}},
 				HTTPBodyOmitted:             345,
 				BPFGRPCEventsSubmitted:      5,
 				BPFGRPCRingbufReserveFailed: 2,
@@ -288,6 +289,9 @@ func TestGetAgentsIncludesTelemetryAndServerMetrics(t *testing.T) {
 	}
 	if agent.Telemetry.HTTPBodyOmitted != 345 || agent.Telemetry.HTTPBodyDropped != 0 || agent.Telemetry.BPFMainRingbufReserveFailed != 1 {
 		t.Fatal("intentional omission is not a ring loss")
+	}
+	if io := agent.Telemetry.SocketIO; len(io) != 1 || io[0].Bytes != 8192 || io[0].FailedBytes != 4096 || io[0].Failed != 1 {
+		t.Fatalf("missing socket diagnostics: %+v", io)
 	}
 	if agent.Telemetry.BPFMainEventsSubmitted != 11 || agent.Telemetry.BPFGRPCRingbufReserveFailed != 2 {
 		t.Fatalf("bpf telemetry counters: %#v", agent.Telemetry)

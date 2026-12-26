@@ -803,6 +803,7 @@ func buildAgentTelemetry(counters *agentmetrics.Counters, resolver *agentk8s.Res
 		CreatedAtUnix:               time.Now().Unix(),
 		BpfMainEventsSubmitted:      bpfStats.MainEventsSubmitted,
 		BpfMainRingbufReserveFailed: bpfStats.MainRingbufReserveFailed,
+		SocketIo:                    socketIOTelemetry(&bpfStats),
 		HttpBodyRingMib:             bpfStats.BodyRingMiB,
 		HttpBodyOmitted:             bpfStats.BodyOmitted,
 		HttpBodySubmitted:           bpfStats.BodySubmitted,
@@ -820,6 +821,22 @@ func buildAgentTelemetry(counters *agentmetrics.Counters, resolver *agentk8s.Res
 		GrpcUprobeTargets:           grpcUprobeTargetTelemetry(grpcAttachStats.Targets),
 		GrpcUprobeTargetsTruncated:  grpcAttachStats.TargetsTruncated,
 	}
+}
+
+func socketIOTelemetry(stats *agentebpf.BPFStatsSnapshot) []*nefiv1.SocketIOStats {
+	var rows []*nefiv1.SocketIOStats
+	for protocol := range stats.IO {
+		for dir, v := range stats.IO[protocol] {
+			if v.Submitted == 0 && v.Failed == 0 {
+				continue
+			}
+			rows = append(rows, &nefiv1.SocketIOStats{
+				Protocol: uint32(protocol), Direction: uint32(dir),
+				Submitted: v.Submitted, Failed: v.Failed, Bytes: v.Bytes, FailedBytes: v.FailedBytes,
+			})
+		}
+	}
+	return rows
 }
 
 func grpcUprobeTargetResolver(resolver podResolver) func(pid uint32) string {

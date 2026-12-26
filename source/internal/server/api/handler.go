@@ -105,6 +105,7 @@ type agentTelemetryResponse struct {
 	CreatedAtUnix               int64                      `json:"created_at_unix,omitempty"`
 	BPFMainEventsSubmitted      uint64                     `json:"bpf_main_events_submitted"`
 	BPFMainRingbufReserveFailed uint64                     `json:"bpf_main_ringbuf_reserve_failed"`
+	SocketIO                    []agentstate.SocketIO      `json:"socket_io,omitempty"`
 	HTTPBodyRingMiB             uint32                     `json:"http_body_ring_mib"`
 	HTTPBodyOmitted             uint64                     `json:"http_body_omitted"`
 	HTTPBodySubmitted           uint64                     `json:"http_body_submitted"`
@@ -301,7 +302,7 @@ func telemetryResponse(t agentstate.Telemetry) *agentTelemetryResponse {
 	if t.CreatedAtUnix == 0 && t.EventsRead == 0 && t.EventsSent == 0 &&
 		t.EventsDropped == 0 && t.ConnHintsSent == 0 && t.ConnHintsDropped == 0 &&
 		t.TelemetrySent == 0 && t.TelemetryDropped == 0 && t.ResolverLastError == "" &&
-		t.BPFMainEventsSubmitted == 0 && t.BPFMainRingbufReserveFailed == 0 &&
+		t.BPFMainEventsSubmitted == 0 && t.BPFMainRingbufReserveFailed == 0 && len(t.SocketIO) == 0 &&
 		t.HTTPBodyRingMiB == 0 && t.HTTPBodyOmitted == 0 && t.HTTPBodySubmitted == 0 &&
 		t.HTTPBodyDropped == 0 && t.HTTPBodyRead == 0 &&
 		t.BPFGRPCEventsSubmitted == 0 && t.BPFGRPCRingbufReserveFailed == 0 &&
@@ -329,6 +330,7 @@ func telemetryResponse(t agentstate.Telemetry) *agentTelemetryResponse {
 		CreatedAtUnix:               t.CreatedAtUnix,
 		BPFMainEventsSubmitted:      t.BPFMainEventsSubmitted,
 		BPFMainRingbufReserveFailed: t.BPFMainRingbufReserveFailed,
+		SocketIO:                    t.SocketIO,
 		HTTPBodyRingMiB:             t.HTTPBodyRingMiB,
 		HTTPBodyOmitted:             t.HTTPBodyOmitted,
 		HTTPBodySubmitted:           t.HTTPBodySubmitted,

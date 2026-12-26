@@ -174,6 +174,11 @@ func liveCapture(t *testing.T, partial bool) {
 		if stats.MainEventsSubmitted != submitted {
 			t.Fatalf("%s: expected %d cumulative events, got %d", method, submitted, stats.MainEventsSubmitted)
 		}
+		for dir, v := range stats.IO[model.ProtoHTTP] {
+			if v.Submitted != submitted/2 || v.Bytes != submitted/2*uint64(len(request)) || v.Failed != 0 {
+				t.Fatalf("%s: direction %d counted capture length instead of syscall bytes: %+v", method, dir, v)
+			}
+		}
 		if slices.Contains(want, method) {
 			continue
 		}
@@ -192,10 +197,95 @@ func liveCapture(t *testing.T, partial bool) {
 	}
 	if !partial && os.Getenv("NEFI_TEST_BURST") == "1" {
 		t.Run("burst", func(t *testing.T) { liveBurst(t, l, client, server, request) })
+		t.Run("retry-capacity", func(t *testing.T) { liveRetryCapacity(t, l, client, server, request) })
 	}
 	if !partial {
+		before, err := l.BPFStats()
+		must(err)
 		liveUprobeRecords(t, l, ssl, grpc)
+		after, err := l.BPFStats()
+		must(err)
+		if before.IO != after.IO || after.GRPCEventsSubmitted-before.GRPCEventsSubmitted != 2 ||
+			after.SSLEventsSubmitted-before.SSLEventsSubmitted != 5 {
+			t.Fatal("uprobe records lost or counted as socket I/O")
+		}
 		t.Run("body", func(t *testing.T) { liveBody(t, l, client, server) })
+	}
+}
+
+// Replay the footprint of header-only retries without shipping a retry path.
+// A pinned HTTP continuation already produces the exact 64-byte sample.
+// With the reader stopped there is no scheduling race between output calls.
+func liveRetryCapacity(t *testing.T, l *Loader, client, server net.Conn, request []byte) {
+	large := make([]byte, model.MaxMsgSize)
+	copy(large, "GET /long HTTP/1.1\r\nX: ")
+	copy(large[len(large)-4:], "\r\n\r\n")
+	continuation := make([]byte, len(large))
+	dst := make([]byte, len(large))
+	sendPair := func(data []byte) {
+		t.Helper()
+		if n, err := client.Write(data); err != nil || n != len(data) {
+			t.Fatalf("write: %d %v", n, err)
+		}
+		if n, err := server.Read(dst); err != nil || n != len(data) {
+			t.Fatalf("read: %d %v", n, err)
+		}
+	}
+	const attempts = 20
+	usable := l.reader.BufferSize() - 1
+	stride := ringRecordBytes(64 + len(large))
+	full := usable / stride
+	if full%2 != 0 {
+		t.Skip("fixture needs an even number of full-size records")
+	}
+	for _, retry := range []bool{false, true} {
+		l.reader.SetDeadline(time.Now().Add(5 * time.Second))
+		for range full / 2 {
+			sendPair(large)
+		}
+		for range attempts / 2 {
+			sendPair(large)
+			if retry {
+				sendPair(continuation)
+			}
+		}
+		for range attempts / 2 {
+			sendPair(request)
+		}
+		if err := l.reader.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		var rec EventRecord
+		var headers, metadata, small int
+		for {
+			err := l.ReadInto(&rec)
+			if errors.Is(err, ringbuf.ErrFlushed) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch len(rec.Event.Payload()) {
+			case len(large):
+				headers++
+			case 0:
+				metadata++
+			case len(request):
+				small++
+			default:
+				t.Fatal("unexpected replay record")
+			}
+		}
+		remaining := usable - full*stride
+		wantMeta := 0
+		if retry {
+			wantMeta = min(attempts, remaining/ringRecordBytes(64))
+			remaining -= wantMeta * ringRecordBytes(64)
+		}
+		t.Logf("retry=%t full=%d metadata=%d small=%d", retry, headers, metadata, small)
+		if headers != full || metadata != wantMeta || small != min(attempts, remaining/ringRecordBytes(64+len(request))) {
+			t.Fatal("unexpected contention between record sizes")
+		}
 	}
 }
 
@@ -343,6 +433,14 @@ func liveBurst(t *testing.T, l *Loader, client, server net.Conn, request []byte)
 			tc.name, l.reader.BufferSize(), tc.pairs*2, got.read, failed, elapsed)
 		if got.read != submitted || submitted+failed != uint64(tc.pairs*2) {
 			t.Fatalf("unaccounted events: submitted=%d", submitted)
+		}
+		for dir, v := range after.IO[model.ProtoHTTP] {
+			prev := before.IO[model.ProtoHTTP][dir]
+			if v.Submitted-prev.Submitted+v.Failed-prev.Failed != uint64(tc.pairs) ||
+				v.Bytes-prev.Bytes != uint64(tc.pairs*len(request)) ||
+				v.FailedBytes-prev.FailedBytes != (v.Failed-prev.Failed)*uint64(len(request)) {
+				t.Fatalf("direction %d: invalid I/O accounting", dir)
+			}
 		}
 		if tc.paused {
 			if submitted == 0 || failed == 0 {
