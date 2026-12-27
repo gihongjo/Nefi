@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
+	"github.com/gihongjo/nefi/internal/model"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 )
@@ -34,7 +36,13 @@ type lossCase struct {
 	Split                              bool
 	Body                               bool
 	Mixed                              bool
+	DNS                                bool
 }
+
+// Replace every tenth HTTP pair with a loopback UDP query. Its transaction
+// ID encodes the pair index, so ordering can be checked across protocols.
+const dnsQuery = "\x00\x00\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07fixture\x04test\x00\x00\x01\x00\x01"
+const dnsStride = 10
 
 type trafficTiming struct {
 	ElapsedUS, SourceCPUUS int64
@@ -200,6 +208,21 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 		t.Fatal("invalid body fixture")
 	}
 	pairs := c.Events / 2
+	var dnsTx, dnsRx *net.UDPConn
+	var query []byte
+	if c.DNS {
+		if pairs%dnsStride != 0 || pairs > 65535 || c.Size != 4096 || c.Children != 0 || c.Body || c.Mixed {
+			t.Fatal("invalid DNS fixture")
+		}
+		dnsRx, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		requireOK(t, err)
+		defer dnsRx.Close()
+		requireOK(t, dnsRx.SetReadDeadline(time.Now().Add(10*time.Second)))
+		dnsTx, err = net.DialUDP("udp4", nil, dnsRx.LocalAddr().(*net.UDPAddr))
+		requireOK(t, err)
+		defer dnsTx.Close()
+		query = []byte(dnsQuery)
+	}
 	window := time.Duration(c.Millis) * time.Millisecond
 	start := time.Now()
 	for i := range pairs {
@@ -211,6 +234,18 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 			tx.Close()
 			rx.Close()
 			tx, rx = open()
+		}
+		if c.DNS && (i+1)%dnsStride == 0 {
+			binary.BigEndian.PutUint16(query, uint16(i))
+			if n, err := dnsTx.Write(query); err != nil || n != len(query) {
+				t.Fatalf("UDP write n=%d err=%v", n, err)
+			}
+			// An unconnected socket has no connect/accept entry. Use
+			// recvfrom so the receiver is observed as a socket too.
+			if n, _, err := dnsRx.ReadFromUDPAddrPort(dst); err != nil || n != len(query) {
+				t.Fatalf("UDP read n=%d err=%v", n, err)
+			}
+			continue
 		}
 		if c.Body {
 			if i%50 == 0 {
@@ -265,6 +300,10 @@ func (s *diagnosticSink) SendEvents(stream nefiv1.NefiCollector_SendEventsServer
 		if ev.Namespace != "fixture" || ev.PodName != "generator" ||
 			(ev.HttpMethod != "GET" && ev.HttpMethod != "PUT" && ev.HttpMethod != "") || len(ev.Payload) != 0 {
 			return fmt.Errorf("unexpected synthetic event metadata")
+		}
+		if ev.MsgSize == uint32(len(dnsQuery)) && (ev.Protocol != uint32(model.ProtoDNS) ||
+			ev.SemanticOperation != "A" || ev.SemanticResource != "fixture.test") {
+			return fmt.Errorf("incorrect DNS metadata")
 		}
 		got.add(ev.TimestampNs, ev.Direction, ev.MsgSize, ev.HttpMethod)
 	}

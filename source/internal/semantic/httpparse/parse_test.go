@@ -7,11 +7,16 @@ import (
 	"github.com/gihongjo/nefi/internal/semantic/httpparse"
 )
 
-func BenchmarkCaptureRequest(b *testing.B) {
-	payload := []byte("GET /10000000 HTTP/1.1\r\nHost: fixture\r\nX: " + strings.Repeat("x", 54) + "\r\n\r\n")
+func BenchmarkCaptureRequest(b *testing.B) { benchmarkRequest(b, 100) }
+func BenchmarkLongHeader(b *testing.B)     { benchmarkRequest(b, 4096) }
+
+func benchmarkRequest(b *testing.B, size int) {
+	const prefix = "GET /10000000 HTTP/1.1\r\nHost: fixture\r\nX: "
+	payload := []byte(prefix + strings.Repeat("x", size-len(prefix)-4) + "\r\n\r\n")
 	b.ReportAllocs()
 	for b.Loop() {
-		if r := httpparse.Parse(payload); r == nil || r.Method != "GET" || r.Path != "/10000000" {
+		var r httpparse.Result
+		if !httpparse.ParseInto(payload, &r) || r.Method != "GET" || r.Path != "/10000000" {
 			b.Fatal("incorrect request")
 		}
 	}

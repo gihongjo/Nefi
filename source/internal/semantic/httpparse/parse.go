@@ -28,29 +28,42 @@ type Result struct {
 // Parse는 raw payload를 파싱해 HTTP 메타데이터를 반환한다.
 // HTTP가 아닌 경우 nil을 반환한다.
 func Parse(payload []byte) *Result {
-	if len(payload) < 4 {
+	var r Result
+	if !ParseInto(payload, &r) {
 		return nil
 	}
+	return &r
+}
 
-	// 응답 판별: "HTTP/"로 시작
+// ParseInto lets the capture loop keep the result on its stack. It writes
+// dst only on success. Retained strings never alias the ring reader buffer.
+func ParseInto(payload []byte, dst *Result) bool {
+	if len(payload) < 4 {
+		return false
+	}
+
+	var fallback *Result
 	if bytes.HasPrefix(payload, []byte("HTTP/")) {
-		if r := fastHTTP1(payload, ""); r != nil {
-			return r
+		if fastHTTP1(payload, "", dst) {
+			return true
 		}
-		return parseResponse(payload)
-	}
-
-	// 요청 판별: 알려진 HTTP 메서드로 시작
-	for _, prefix := range httpMethods {
-		if bytes.HasPrefix(payload, []byte(prefix)) {
-			if r := fastHTTP1(payload[len(prefix):], prefix[:len(prefix)-1]); r != nil {
-				return r
+		fallback = parseResponse(payload)
+	} else {
+		for _, prefix := range httpMethods {
+			if bytes.HasPrefix(payload, []byte(prefix)) {
+				if fastHTTP1(payload[len(prefix):], prefix[:len(prefix)-1], dst) {
+					return true
+				}
+				fallback = parseRequest(payload)
+				break
 			}
-			return parseRequest(payload)
 		}
 	}
-
-	return nil
+	if fallback == nil {
+		return false
+	}
+	*dst = *fallback
+	return true
 }
 
 func parseRequest(payload []byte) *Result {

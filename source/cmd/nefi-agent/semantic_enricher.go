@@ -412,8 +412,8 @@ func hasCompletedTLSMetadata(metadata agentgrpc.EventMetadata) bool {
 }
 
 func (e *semanticEnricher) enrichHTTP(ev *model.DataEvent, podName string) agentgrpc.EventMetadata {
-	parsed := httpparse.Parse(ev.Payload())
-	if parsed == nil {
+	var parsed httpparse.Result
+	if !httpparse.ParseInto(ev.Payload(), &parsed) {
 		return agentgrpc.EventMetadata{}
 	}
 

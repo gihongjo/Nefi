@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"strconv"
 	"testing"
 	"time"
@@ -27,9 +29,9 @@ import (
 )
 
 type latency struct {
-	Count, TotalNS, MaxNS uint64
-	buckets               [65]uint64
-	P99UpperNS            uint64
+	Count, TotalNS, MaxNS   uint64
+	buckets                 [65]uint64
+	P99UpperNS, P999UpperNS uint64
 }
 
 func (l *latency) observe(ns uint64) {
@@ -40,14 +42,29 @@ func (l *latency) observe(ns uint64) {
 }
 
 func (l *latency) finish() {
+	if l.Count == 0 {
+		return
+	}
 	var count uint64
 	for i, n := range l.buckets {
+		before := count
 		count += n
-		if count*100 >= 99*l.Count {
+		if before*100 < 99*l.Count && count*100 >= 99*l.Count {
 			l.P99UpperNS = (1 << i) - 1
+		}
+		if count*1000 >= 999*l.Count {
+			l.P999UpperNS = (1 << i) - 1
 			return
 		}
 	}
+}
+
+// Scheduler histograms sample runnable goroutines across the entire process,
+// not just the reader. Use fresh sample storage for each snapshot.
+func schedulerSample() *metrics.Float64Histogram {
+	s := []metrics.Sample{{Name: "/sched/latencies:seconds"}}
+	metrics.Read(s)
+	return s[0].Value.Float64Histogram()
 }
 
 type lossReport struct {
@@ -58,11 +75,16 @@ type lossReport struct {
 	PausedUS                                                               int64
 	GenerationUS, SourceCPUUS, CaptureUS                                   int64
 	CPUUS, ThrottledUS, Throttles, GCPauseNS, GCs                          uint64
+	ReceiptCPUUS, ReceiptUS                                                uint64
 	Submitted, Failed, Read, Filtered, Sent, Dropped, Received, MaxPending uint64
 	PeakBytes                                                              int
 	RingBytes                                                              int
 	ReaderBufferBytes                                                      int
 	AllocatedBytes                                                         uint64
+	Procs                                                                  int
+	DNSRead, DNSFailed                                                     uint64
+	SchedSamples, SchedOver1MS, PressureReads, GapPeakBytes                uint64
+	BackloggedGap, Decode                                                  latency
 	Wait, Policy, Proc, Semantic, Enqueue                                  latency
 }
 
@@ -110,11 +132,16 @@ func TestLossDiagnostic(t *testing.T) {
 	default:
 		t.Fatal("invalid HTTP body mode")
 	}
+	configureCaptureProcs(opts.BodyRingMiB != 0)
 	loader, err := agentebpf.NewDiagnosticLoader(ringMiB, opts)
 	requireOK(t, err)
 	defer loader.Close()
 	btf.FlushKernelSpec()
-	requireOK(t, loader.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP}))
+	protocols := []model.Protocol{model.ProtoHTTP}
+	if cases[0].DNS {
+		protocols = append(protocols, model.ProtoDNS)
+	}
+	requireOK(t, loader.ReplaceEnabledProtocols(protocols))
 	for _, c := range cases {
 		// Keep trials away from quota debt of the preceding trial.
 		time.Sleep(150 * time.Millisecond)
@@ -183,6 +210,7 @@ func splitReader(reader *ringbuf.Reader, report *lossReport, stop <-chan struct{
 
 func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.Loader, pid uint32) {
 	r := lossReport{lossCase: c, BodyMode: os.Getenv("NEFI_LOSS_BODY_MODE")}
+	r.Procs = runtime.GOMAXPROCS(0)
 	reader := loader.DiagnosticReader()
 	r.RingBytes = reader.BufferSize()
 	pids := []uint32{pid}
@@ -218,6 +246,7 @@ func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.L
 	before, err := loader.BPFStats()
 	requireOK(t, err)
 	var mem0, mem1 runtime.MemStats
+	sched0 := schedulerSample().Counts
 	runtime.ReadMemStats(&mem0)
 	path := cpuStatPath()
 	cpu0 := readCPUStat(path)
@@ -248,11 +277,13 @@ func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.L
 	var record agentebpf.EventRecord
 	last := make([]uint64, len(pids))
 	var previousNS uint64
+	var lastRead time.Time
+	var backlog int
 	var continuations uint64
 readLoop:
 	for {
 		if c.PauseMS > 0 && r.Read == 2000 {
-			// Controlled stall on an otherwise decode-only reader.
+			// Controlled stall after a known number of reads.
 			pause := time.Now()
 			time.Sleep(time.Duration(c.PauseMS) * time.Millisecond)
 			r.PausedUS = time.Since(pause).Microseconds()
@@ -263,14 +294,38 @@ readLoop:
 		}
 		requireOK(t, err)
 		r.Read++
-		r.MainBytes += uint64(8 + (len(raw.RawSample)+7)&^7)
-		r.PeakBytes = max(r.PeakBytes, raw.Remaining+8+(len(raw.RawSample)+7)&^7)
+		stride := 8 + (len(raw.RawSample)+7)&^7
+		r.MainBytes += uint64(stride)
+		used := raw.Remaining + stride
+		r.PeakBytes = max(r.PeakBytes, used)
+		var tick time.Time
+		if !c.Light {
+			tick = time.Now()
+			if used >= r.RingBytes*3/4 {
+				r.PressureReads++
+			}
+			// Ignore idle waits for the producer when the previous read
+			// drained the ring. Include scheduling stalls and work in between.
+			if backlog > 0 {
+				gap := uint64(tick.Sub(lastRead))
+				if gap > r.BackloggedGap.MaxNS {
+					r.GapPeakBytes = uint64(used)
+				}
+				r.BackloggedGap.observe(gap)
+			}
+			lastRead, backlog = tick, raw.Remaining
+		}
 		if c.Stage == "raw" {
 			continue
 		}
 		requireOK(t, agentebpf.DecodeDiagnosticRecord(&record, raw.RawSample))
+		if !c.Light {
+			r.Decode.observe(uint64(time.Since(tick)))
+		}
 		e := &record.Event
-		if e.Protocol != model.ProtoHTTP || int(e.MsgSize) != c.Size || e.Direction > 1 {
+		dns := c.DNS && e.Protocol == model.ProtoDNS
+		if e.Direction > 1 || (dns && e.MsgSize != uint32(len(dnsQuery))) ||
+			(!dns && (e.Protocol != model.ProtoHTTP || int(e.MsgSize) != c.Size)) {
 			t.Fatal("unexpected captured event")
 		}
 		if c.Body && e.TimestampNs <= previousNS {
@@ -285,15 +340,23 @@ readLoop:
 			}
 		} else {
 			var id uint64
-			for _, digit := range e.Msg[5:13] {
-				if digit < '0' || digit > '9' {
-					if c.Boundary && c.Stage == "decode" {
-						r.InvalidSequence++
-						continue readLoop
+			if dns {
+				r.DNSRead++
+				id = 10000000 + uint64(binary.BigEndian.Uint16(e.Payload()))
+			} else {
+				for _, digit := range e.Msg[5:13] {
+					if digit < '0' || digit > '9' {
+						if c.Boundary && c.Stage == "decode" {
+							r.InvalidSequence++
+							continue readLoop
+						}
+						t.Fatal("invalid sequence")
 					}
-					t.Fatal("invalid sequence")
+					id = id*10 + uint64(digit-'0')
 				}
-				id = id*10 + uint64(digit-'0')
+			}
+			if c.DNS && ((id-10000000+1)%dnsStride == 0) != dns {
+				t.Fatal("incorrect protocol at sequence position")
 			}
 			seq := (id-10000000)*2 + uint64(e.Direction) + 1
 			if seq == 0 || seq > uint64(c.Events) {
@@ -305,7 +368,6 @@ readLoop:
 			}
 			last[source] = seq
 		}
-		var tick time.Time
 		if !c.Light {
 			var ts unix.Timespec
 			if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
@@ -349,7 +411,11 @@ readLoop:
 			tick = time.Now()
 		}
 		md := parser.enrich(e, pod.PodName)
-		if c.Mixed {
+		if dns {
+			if md.SemanticOperation != "A" || md.SemanticResource != "fixture.test" {
+				t.Fatal("DNS metadata mismatch")
+			}
+		} else if c.Mixed {
 			want := c.Size
 			if r.BodyMode == "off" {
 				want = 128
@@ -402,6 +468,14 @@ readLoop:
 	r.GCs = uint64(mem1.NumGC - mem0.NumGC)
 	r.AllocatedBytes = mem1.TotalAlloc - mem0.TotalAlloc
 	r.GCPauseNS = mem1.PauseTotalNs - mem0.PauseTotalNs
+	sched1 := schedulerSample()
+	for i, n := range sched1.Counts {
+		delta := n - sched0[i]
+		r.SchedSamples += delta
+		if sched1.Buckets[i] >= 0.001 {
+			r.SchedOver1MS += delta
+		}
+	}
 	after, err := loader.BPFStats()
 	requireOK(t, err)
 	r.Submitted = after.MainEventsSubmitted - before.MainEventsSubmitted
@@ -409,11 +483,25 @@ readLoop:
 	for dir, v := range after.IO[model.ProtoHTTP] {
 		prev := before.IO[model.ProtoHTTP][dir]
 		attempts := uint64(c.Events / 2)
+		if c.DNS {
+			n := attempts / dnsStride
+			attempts -= n
+			a, b := after.IO[model.ProtoDNS][dir], before.IO[model.ProtoDNS][dir]
+			lost := a.Failed - b.Failed
+			r.DNSFailed += lost
+			if a.Submitted-b.Submitted+lost != n || a.Bytes-b.Bytes != n*uint64(len(dnsQuery)) ||
+				a.FailedBytes-b.FailedBytes != lost*uint64(len(dnsQuery)) {
+				t.Fatalf("unaccounted DNS I/O in direction %d", dir)
+			}
+		}
 		failed := v.Failed - prev.Failed
 		if v.Submitted-prev.Submitted+failed != attempts || v.Bytes-prev.Bytes != attempts*uint64(c.Size) ||
 			v.FailedBytes-prev.FailedBytes != failed*uint64(c.Size) {
 			t.Fatalf("unaccounted HTTP I/O in direction %d", dir)
 		}
+	}
+	if c.DNS && r.DNSRead+r.DNSFailed != uint64(c.Events/dnsStride) {
+		t.Fatal("incorrect DNS event count")
 	}
 	if c.Body {
 		r.BodyOmitted = after.BodyOmitted - before.BodyOmitted
@@ -434,7 +522,7 @@ readLoop:
 			t.Fatal("unexpected HTTP metadata or byte count")
 		}
 	}
-	for _, l := range []*latency{&r.Wait, &r.Policy, &r.Proc, &r.Semantic, &r.Enqueue} {
+	for _, l := range []*latency{&r.BackloggedGap, &r.Decode, &r.Wait, &r.Policy, &r.Proc, &r.Semantic, &r.Enqueue} {
 		l.finish()
 	}
 	if sender != nil {
@@ -462,6 +550,14 @@ readLoop:
 		if r.Dropped == 0 && got != expected {
 			t.Error("collector sequence mismatch")
 		}
+		// Include sender backlog: a faster reader can otherwise appear
+		// cheaper simply by leaving more work for another goroutine.
+		r.ReceiptUS = uint64(time.Since(start).Microseconds())
+		cpu := readCPUStat(path)
+		if !cpu.valid || cpu.usage < cpu1.usage {
+			t.Fatal("invalid CPU sample after sender drain")
+		}
+		r.ReceiptCPUUS = cpu.usage - cpu0.usage
 	}
 	data, err := json.Marshal(r)
 	requireOK(t, err)

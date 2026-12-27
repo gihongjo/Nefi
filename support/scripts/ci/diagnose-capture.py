@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in isolated HTTP capture diagnosis. Writes one JSON object per trial."""
+"""Opt-in isolated capture diagnosis. Writes one JSON object per trial."""
 import argparse
 import gzip
 import json
@@ -53,6 +53,12 @@ def profiles(name, seconds):
                 for n in (500, 1000, 1500, 2000, 5000, 10000)]
     if name == "stages":
         return [case(10000, stage=s) for s in ("raw", "decode", "policy", "proc", "semantic", "full")]
+    if name == "long-stages":
+        return [case(5000, stage=s, size=4096) for s in ("raw", "decode", "policy", "proc", "semantic", "full")]
+    if name == "long-burst":
+        return [case(5000, size=4096, Light=light) for light in (False, True)]
+    if name == "long-dns":
+        return [case(5000, size=4096, DNS=True, Light=True, PauseMS=p) for p in (0, 35)]
     if name == "workload":
         return [case(5000, size=n) for n in (50, 100, 512, 1024, 4096)] + [
             case(5000, Missing=True), case(1000, Reconnect=True), case(5000, Offline=True)]
@@ -102,6 +108,10 @@ def run(args, cases):
                        {"name": "NEFI_LOSS_BODY_MODE", "value": args.body_mode},
                       {"name": "NEFI_LOSS_CASES", "value": json.dumps(cases, separators=(",", ":"))}],
                  command=["sh", "-ec", wait + f"exec /work/loss -test.run='^TestLossDiagnostic$' -test.timeout={timeout}s"])
+    if args.procs:
+        agent["env"].append({"name": "GOMAXPROCS", "value": str(args.procs)})
+    if not args.cpu:
+        del agent["resources"]["limits"]["cpu"]
     pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"generateName": "nefi-loss-"},
            "spec": {"nodeName": args.node, "hostPID": True, "restartPolicy": "Never",
                     "automountServiceAccountToken": False, "enableServiceLinks": False,
@@ -139,12 +149,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
     parser.add_argument("--node", required=True)
-    parser.add_argument("--cpu", type=int, choices=(250, 500, 1000), default=500)
+    parser.add_argument("--cpu", type=int, choices=(0, 250, 500, 750, 1000), default=500, help="diagnostic CPU limit in millicores (0: omit limit)")
+    parser.add_argument("--procs", type=int, choices=(1, 2), help="override diagnostic GOMAXPROCS")
     parser.add_argument("--ring-mib", type=int, choices=(4, 8), default=0, help="override only the diagnostic ring")
     parser.add_argument("--body-mode", choices=("inline", "off", "on"), default="off")
     parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "large", "large-pause", "body", "mixed", "header-cpu", "split", "pause", "burst",
-                                              "stages", "workload", "cpu", "boundary", "children"), default="smoke")
+                                              "stages", "long-stages", "long-burst", "long-dns", "workload", "cpu", "boundary", "children"), default="smoke")
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=60)
-    parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
+    parser.add_argument("--repeat", type=int, choices=range(1, 21), default=1)
     args = parser.parse_args()
+    if args.repeat > 5 and not args.profile.startswith("long-"):
+        parser.error("more than five repeats are only supported for long-* burst profiles")
     run(args, profiles(args.profile, args.seconds) * args.repeat)

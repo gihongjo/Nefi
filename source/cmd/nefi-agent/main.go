@@ -366,6 +366,7 @@ func pruneGRPCCaches(now time.Time) {
 
 func main() {
 	cfg := parseConfig()
+	configureCaptureProcs(cfg.httpBody)
 	goMemoryLimit, err := configureGoMemoryLimit(os.Getenv(containerMemoryLimitEnv), cfg.goMemoryLimitPercent)
 	if err != nil {
 		log.Fatalf("Invalid Go memory limit configuration: %v", err)

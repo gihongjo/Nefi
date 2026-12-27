@@ -80,6 +80,7 @@ nefi takes none of these approaches. By attaching eBPF probes to kernel syscalls
 
 - [x] **nefi-agent** (DaemonSet)
   - eBPF syscall tracepoints (`write` / `read` / `sendto` / `recvfrom`)
+  - [Small-CPU tuning](support/docs/agent-hot-path-2026-12-27.ko.md): with HTTP body capture off and a cgroup v2 limit of 500m or less, the agent reduces Go's two-way default to one at startup. Set `GOMAXPROCS=2` to keep two. Restart after resizing the CPU limit.
   - Optional TLS uprobes — OpenSSL HTTP/1, HTTP/2 gRPC, Redis, and PostgreSQL metadata canaries with `SSL_set_fd` and socket-specific custom BIO fd discovery; experimental Go `crypto/tls` capture remains disabled in default manifests
   - K8s metadata enrichment: PID → Pod, IP → Pod/Service
   - gRPC client-streaming sender with exponential backoff
