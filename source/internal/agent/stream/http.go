@@ -17,14 +17,6 @@ const (
 	trailers
 )
 
-type half struct {
-	fragment []byte
-	start    uint64
-	left     uint64
-	stage    uint8
-	reply    Message
-}
-
 // Only the first bytes in this direction can be a known response boundary
 // after losing the request. Keep the direct status but never claim a match.
 func observedStatus(data []byte) Result {
@@ -34,39 +26,6 @@ func observedStatus(data []byte) Result {
 		}
 	}
 	return Result{}
-}
-
-// Only retain an unfinished header/line. For a split delimiter, inspect
-// at most len(delim)-1 old bytes rather than rescanning growing headers.
-func (h *half) line(data *[]byte, delim string) ([]byte, bool) {
-	b := *data
-	n := -1
-	for i := min(len(h.fragment), len(delim)-1); i > 0; i-- {
-		if string(h.fragment[len(h.fragment)-i:]) == delim[:i] && bytes.HasPrefix(b, []byte(delim[i:])) {
-			n = len(delim) - i
-			break
-		}
-	}
-	if n < 0 {
-		if i := bytes.Index(b, []byte(delim)); i >= 0 {
-			n = i + len(delim)
-		}
-	}
-	if len(h.fragment)+n > maxFragment || (n < 0 && len(h.fragment)+len(b) > maxFragment) {
-		return nil, false
-	}
-	if n < 0 {
-		h.fragment = append(h.fragment, b...)
-		*data = nil
-		return nil, true
-	}
-	*data = b[n:]
-	if len(h.fragment) == 0 {
-		return b[:n], true
-	}
-	line := append(h.fragment, b[:n]...)
-	h.fragment = nil
-	return line, true
 }
 
 func (c *connection) head(h *half, b []byte, requestSide bool, out *Result) bool {

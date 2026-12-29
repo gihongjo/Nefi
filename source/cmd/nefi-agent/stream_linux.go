@@ -3,6 +3,7 @@ package main
 import (
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
 	agentgrpc "github.com/gihongjo/nefi/internal/agent/grpc"
+	"github.com/gihongjo/nefi/internal/agent/stream"
 	"github.com/gihongjo/nefi/internal/model"
 )
 
@@ -12,7 +13,10 @@ func (e *semanticEnricher) enrichCapture(ev *model.DataEvent, pod string, p mode
 	if !p.Present || ev.Protocol != model.ProtoHTTP {
 		return e.enrich(ev, pod)
 	}
-	results := e.streams.Feed(ev, p)
+	return streamMetadata(e.streams.Feed(ev, p))
+}
+
+func streamMetadata(results stream.Result) agentgrpc.EventMetadata {
 	m := results.First
 	md := agentgrpc.EventMetadata{
 		HTTPMethod: m.Operation, HTTPPath: m.Resource, HTTPContentType: m.ContentType,
