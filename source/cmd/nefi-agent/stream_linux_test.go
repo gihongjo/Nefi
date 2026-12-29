@@ -15,6 +15,33 @@ type wireReplay struct {
 	ts    uint64
 }
 
+func TestTrackedMySQL(t *testing.T) {
+	p := mysqlSemanticPacketWithSeq
+	w := wireReplay{proto: model.ProtoMySQL}
+	w.send(0, p(0, []byte("\x16SELECT id FROM accounts")))
+	if w.send(1, p(1, mysqlSemanticStmtPrepareOK(7))).SemanticResult != model.SemanticResultSuccess {
+		t.Fatal("prepare")
+	}
+	w.send(0, p(0, mysqlSemanticStmtExecuteBody(7, "private")))
+	eof := []byte{254, 0, 0, 2, 0}
+	if w.send(1, p(1, []byte{1}), p(2, []byte("column")), p(3, eof), p(4, []byte{0, 0})).SemanticResult != 0 {
+		t.Fatal("row treated as completion")
+	}
+	md := w.send(1, p(5, eof))
+	if md.SemanticOperation != "SELECT" || md.LatencyNs != 1 || md.SemanticAttributes["command"] != "COM_STMT_EXECUTE" {
+		t.Fatal(md)
+	}
+	w.send(0, p(0, mysqlSemanticStmtCloseBody(7)))
+	if w.send(0, p(0, mysqlSemanticStmtExecuteBody(7, "private"))).SemanticOperation != "" {
+		t.Fatal("stale execute")
+	}
+	w = wireReplay{proto: model.ProtoMySQL}
+	w.send(0, p(0, []byte("\x03SELECT 1")))
+	if w.send(1, p(2, []byte{255, 1, 0})).SemanticResult != 0 {
+		t.Fatal("wrong sequence accepted")
+	}
+}
+
 func (w *wireReplay) send(d uint8, b ...[]byte) agentgrpc.EventMetadata {
 	w.ts++
 	ev := dataEventWithPayload(w.proto, 7, 9, w.ts, bytes.Join(b, nil))

@@ -1047,6 +1047,11 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		// Recognize connection setup before the first query. These signatures
 		// only apply at verified byte zero, not arbitrary midstream payloads.
 		if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
+		    !probe_status && protocol_enabled(proto_mask, PROTO_MYSQL) && probe_len >= 6 &&
+		    (u8)probe[0] >= 32 && !probe[1] && !probe[2] && !probe[3] &&
+		    probe[4] == 10 && probe[5] >= '0' && probe[5] <= '9')
+			r.protocol = PROTO_MYSQL;
+		else if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
 		    !probe_status && protocol_enabled(proto_mask, PROTO_PGSQL) &&
 		    ((probe_len >= 9 && read_big_endian_s32(probe) >= 9 &&
 		      read_big_endian_s32(probe) <= 8192 && read_big_endian_s32(probe + 4) == 196608 &&
@@ -1073,7 +1078,10 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		}
 	}
 
-	u32 state_split_body_len = conn_state_split_body_capture_len(cs, proto, (u32)bytes);
+	// A tracked parser needs each original syscall exactly once. Never fold
+	// an earlier 4-byte header into the current byte range.
+	u32 state_split_body_len = (proto_mask & TCP_TRACK) ? 0 :
+		conn_state_split_body_capture_len(cs, proto, (u32)bytes);
 	char state_prefix[4] = {};
 	if (cs && state_split_body_len > 0) {
 		state_prefix[0] = cs->prev_buf[0];
@@ -1086,7 +1094,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	// after a connection is pinned, because long-lived clients can split every
 	// packet as 4-byte header syscall followed by body syscall.
 	u8 saved_split_header = 0;
-	if (probe_len == 4 &&
+	if (!(proto_mask & TCP_TRACK) && probe_len == 4 &&
 	    ((proto == PROTO_MYSQL || proto == PROTO_KAFKA) ||
 	     (cs == 0 && (protocol_enabled(proto_mask, PROTO_MYSQL) ||
 			  protocol_enabled(proto_mask, PROTO_KAFKA))))) {

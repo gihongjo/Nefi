@@ -27,7 +27,16 @@ func protocolCases() []exchange {
 	}
 	q := pg('Q', "SELECT id FROM accounts\x00")
 	done := pg('C', "SELECT 1\x00")
+	my := func(seq byte, s string) string { return string([]byte{byte(len(s)), 0, 0, seq}) + s }
+	cmd := my(0, "\x03UPDATE accounts SET id=1")
+	ok := my(1, "\x00\x00\x00\x02\x00\x00\x00")
 	return []exchange{
+		{model.ProtoMySQL, []wireStep{
+			{true, my(0, "\x0a8.0\x00"+string(make([]byte, 32))), ""},
+			{false, my(1, string(make([]byte, 32))), ""},
+			{true, my(2, ok[4:]), ""},
+			{false, cmd[:4], ""}, {false, cmd[4:], ""}, {true, ok[:4], ""}, {true, ok[4:], "UPDATE"},
+		}},
 		{model.ProtoPgSQL, []wireStep{
 			{false, "\x00\x00\x00\x10\x00\x03\x00\x00user\x00a\x00\x00", ""},
 			{true, pg('Z', "I"), ""},

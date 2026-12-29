@@ -54,6 +54,7 @@ var sessions = [256]factory{
 	model.ProtoHTTP:  orderedSession,
 	model.ProtoRedis: orderedSession,
 	model.ProtoPgSQL: postgresSession,
+	model.ProtoMySQL: mysqlSession,
 }
 
 func orderedSession(first uint8) session { return &ordered{request: first} }
