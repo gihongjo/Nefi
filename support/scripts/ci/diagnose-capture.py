@@ -59,6 +59,9 @@ def profiles(name, seconds):
         return [case(5000, size=4096, Light=light) for light in (False, True)]
     if name == "long-dns":
         return [case(5000, size=4096, DNS=True, Light=True, PauseMS=p) for p in (0, 35)]
+    if name in ("long-paced", "long-dns-paced"):
+        # Same 5,000 I/Os as the burst cases, spread over 250 ms (20k/s).
+        return [case(5000, ms=250, size=4096, DNS=name == "long-dns-paced", Light=True)]
     if name == "workload":
         return [case(5000, size=n) for n in (50, 100, 512, 1024, 4096)] + [
             case(5000, Missing=True), case(1000, Reconnect=True), case(5000, Offline=True)]
@@ -154,7 +157,8 @@ if __name__ == "__main__":
     parser.add_argument("--ring-mib", type=int, choices=(4, 8), default=0, help="override only the diagnostic ring")
     parser.add_argument("--body-mode", choices=("inline", "off", "on"), default="off")
     parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "large", "large-pause", "body", "mixed", "header-cpu", "split", "pause", "burst",
-                                              "stages", "long-stages", "long-burst", "long-dns", "workload", "cpu", "boundary", "children"), default="smoke")
+                                              "stages", "long-stages", "long-burst", "long-dns", "long-paced", "long-dns-paced",
+                                              "workload", "cpu", "boundary", "children"), default="smoke")
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=60)
     parser.add_argument("--repeat", type=int, choices=range(1, 21), default=1)
     args = parser.parse_args()

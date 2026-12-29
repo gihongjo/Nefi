@@ -10,10 +10,12 @@ import (
 	"math/bits"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,6 +83,7 @@ type lossReport struct {
 	RingBytes                                                              int
 	ReaderBufferBytes                                                      int
 	AllocatedBytes                                                         uint64
+	HeapAllocBytes, PeakRSSKiB, MemoryCurrentBytes                         uint64
 	Procs                                                                  int
 	DNSRead, DNSFailed                                                     uint64
 	SchedSamples, SchedOver1MS, PressureReads, GapPeakBytes                uint64
@@ -559,6 +562,16 @@ readLoop:
 		}
 		r.ReceiptCPUUS = cpu.usage - cpu0.usage
 	}
+	// Sample outside the timed region. Maxrss is the process high-water mark
+	// since launch, not a per-trial delta. The container also owns file cache.
+	var usage unix.Rusage
+	requireOK(t, unix.Getrusage(unix.RUSAGE_SELF, &usage))
+	r.PeakRSSKiB = uint64(usage.Maxrss)
+	r.HeapAllocBytes = mem1.HeapAlloc
+	current, err := os.ReadFile(filepath.Join(filepath.Dir(path), "memory.current"))
+	requireOK(t, err)
+	r.MemoryCurrentBytes, err = strconv.ParseUint(strings.TrimSpace(string(current)), 10, 64)
+	requireOK(t, err)
 	data, err := json.Marshal(r)
 	requireOK(t, err)
 	fmt.Printf("LOSS %s\n", data)
