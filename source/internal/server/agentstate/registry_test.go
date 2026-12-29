@@ -106,6 +106,10 @@ func TestRegistryRecordsTelemetry(t *testing.T) {
 		ResolverLastError:           "temporary error",
 		CreatedAtUnix:               456,
 		BpfMainEventsSubmitted:      11,
+		SocketSendCalls:             30,
+		SocketSendBytes:             1<<35 + 123,
+		SocketRecvCalls:             20,
+		SocketRecvBytes:             456,
 		BpfMainRingbufReserveFailed: 1,
 		HttpBodyRingMib:             8,
 		HttpBodySubmitted:           10,
@@ -145,6 +149,9 @@ func TestRegistryRecordsTelemetry(t *testing.T) {
 	}
 	if agents[0].Telemetry.EventsRead != 10 || agents[0].Telemetry.EventsDropped != 1 {
 		t.Fatalf("telemetry counters: %#v", agents[0].Telemetry)
+	}
+	if v := agents[0].Telemetry; v.SocketSendCalls != 30 || v.SocketSendBytes != 1<<35+123 || v.SocketRecvCalls != 20 || v.SocketRecvBytes != 456 {
+		t.Fatal("pre-inference traffic was conflated with ring submissions")
 	}
 	if agents[0].Telemetry.ResolverLastError != "temporary error" {
 		t.Fatalf("resolver error: got %q", agents[0].Telemetry.ResolverLastError)

@@ -284,6 +284,22 @@ func liveCapture(t *testing.T, partial bool) {
 			t.Fatal("uprobe records lost or counted as socket I/O")
 		}
 		t.Run("body", func(t *testing.T) { liveBody(t, l, client, server) })
+		if tracking {
+			// Queue the FIN before reading; the EOF marker isn't a payload byte.
+			must(server.SetReadDeadline(time.Now().Add(3 * time.Second)))
+			_, err = client.Write(request)
+			must(err)
+			must(client.(*net.TCPConn).CloseWrite())
+			_, err = io.ReadFull(server, in)
+			must(err)
+			l.reader.SetDeadline(time.Now().Add(3 * time.Second))
+			for dir := range 2 {
+				must(l.ReadInto(&record))
+				if int(record.Event.Direction) != dir || record.TCP.Ambiguous || record.TCP.Bytes != uint32(len(request)) {
+					t.Fatal("FIN changed payload length or continuity")
+				}
+			}
+		}
 	}
 }
 

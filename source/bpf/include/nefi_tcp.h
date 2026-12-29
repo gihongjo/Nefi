@@ -3,7 +3,11 @@
 #define TCP_TRACK (1ULL << 63)
 #define TCP_ENTERED 0xffffffffU
 #define TCP_AMBIGUOUS 0xfffffffeU
-struct sock { int sk_disconnects; } __attribute__((preserve_access_index));
+struct sock_common { u8 skc_state; } __attribute__((preserve_access_index));
+struct sock {
+	struct sock_common __sk_common;
+	int sk_disconnects;
+} __attribute__((preserve_access_index));
 struct tcp_sock {
 	u64 bytes_sent, bytes_received;
 	u32 write_seq, snd_nxt, copied_seq, rcv_nxt;
@@ -27,6 +31,11 @@ static __always_inline int tcp_position(struct tcp_sock *tp, int send, u64 *out)
 		    BPF_CORE_READ_INTO(&tail, tp, copied_seq) || total < (u32)(head - tail))
 			return -1;
 		*out = total - (u32)(head - tail);
+		// tcp_recvmsg_locked consumes a queued FIN by incrementing
+		// copied_seq once, without returning a user byte. Only discount it
+		// after the receive queue is drained in TCP_CLOSE_WAIT.
+		if (head == tail && *out && BPF_CORE_READ((struct sock *)tp, __sk_common.skc_state) == 8)
+			(*out)--;
 	}
 	return 0;
 }
