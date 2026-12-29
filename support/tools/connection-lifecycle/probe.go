@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 )
@@ -17,23 +18,28 @@ type scope struct {
 	TGID   uint32
 }
 
-// get_ns_current_pid_tgid avoids comparing a container PID with a host TGID.
+// Keep ctx in R6 and the namespace-local TID at fp-8.
+func scoped(s scope) asm.Instructions {
+	return asm.Instructions{
+		asm.Mov.Reg(asm.R6, asm.R1),
+		asm.LoadImm(asm.R1, int64(s.Device), asm.DWord),
+		asm.LoadImm(asm.R2, int64(s.Inode), asm.DWord),
+		asm.Mov.Reg(asm.R3, asm.RFP),
+		asm.Add.Imm(asm.R3, -8),
+		asm.Mov.Imm(asm.R4, 8),
+		asm.FnGetNsCurrentPidTgid.Call(),
+		asm.JNE.Imm(asm.R0, 0, "exit"),
+		asm.LoadMem(asm.R0, asm.RFP, -4, asm.Word),
+		asm.JNE.Imm(asm.R0, int32(s.TGID), "exit"),
+	}
+}
+
 // No payload, kernel pointer, FD, or endpoint is copied into a BPF map.
 func cookieProgram(target string, direction int, s scope, mapFD int) *ebpf.ProgramSpec {
 	return &ebpf.ProgramSpec{
 		Name: "nefi_cookie", Type: ebpf.Tracing, AttachType: ebpf.AttachTraceFEntry,
 		AttachTo: target, License: "GPL",
-		Instructions: asm.Instructions{
-			asm.Mov.Reg(asm.R6, asm.R1),
-			asm.LoadImm(asm.R1, int64(s.Device), asm.DWord),
-			asm.LoadImm(asm.R2, int64(s.Inode), asm.DWord),
-			asm.Mov.Reg(asm.R3, asm.RFP),
-			asm.Add.Imm(asm.R3, -8),
-			asm.Mov.Imm(asm.R4, 8),
-			asm.FnGetNsCurrentPidTgid.Call(),
-			asm.JNE.Imm(asm.R0, 0, "exit"),
-			asm.LoadMem(asm.R0, asm.RFP, -4, asm.Word),
-			asm.JNE.Imm(asm.R0, int32(s.TGID), "exit"),
+		Instructions: append(scoped(s),
 			// BTF function argument 0 is the socket actually used by this I/O.
 			asm.LoadMem(asm.R1, asm.R6, 0, asm.DWord),
 			asm.FnGetSocketCookie.Call(),
@@ -69,7 +75,7 @@ func cookieProgram(target string, direction int, s scope, mapFD int) *ebpf.Progr
 			asm.StoreXAdd(asm.R0, asm.R1, asm.DWord),
 			asm.Mov.Imm(asm.R0, 0).WithSymbol("exit"),
 			asm.Return(),
-		},
+		),
 	}
 }
 

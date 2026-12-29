@@ -102,6 +102,10 @@ I/O는 원래 open file description을 참조해 완료될 수 있다. `dup2`는
 
 ## 설계 불변 조건
 
+- 2026-12-29 합의: 분석 단위는 개별 이벤트가 아니라 연결 수명이다. 허용된 통신의
+  기본 통계는 프로토콜 판별·상세 분석과 분리한다. 전체 스트림 대신 필요한 부분만
+  증분 처리하며, 연결별 상태와 전체 메모리에 상한을 둔다. 불확실한 결과는 완료로
+  기록하지 않는다. [독립 정답 검증](capture-ground-truth.ko.md)으로 각 조건을 검사한다.
 - namespace 목표는 축소하지 않는다. 모든 application namespace의 TCP 관계는 유지하고 system/CNI local tracing 제외 정책도 유지한다.
 - 확인된 capture source/연결 수명 안에서만 request/response와 parser state를 공유한다. 불확실한 state를 성공/오류/latency로 승격하지 않는다.
 - capture 근거가 없는 노드/연결에서 semantic을 안전하게 제한하는 정책은 node별 진단과 함께 명시한다. 현재 기본 동작을 승인 없이 일괄 변경하지 않는다.
@@ -173,6 +177,11 @@ amd64/`5.15.0-139-generic`, 기존 `protocol-20260702-fccf8dc0cba2` agent였으�
 `struct msghdr *`, 반환은 signed 32-bit 정수다.
 [검사 기록](evidence/connection-lifecycle-btf-20261118.json)에 범위와 한계를 남겼다.
 이 결과로 후보 함수 형식은 확인했지만 helper/verifier/load/attach는 여전히 미검증이다.
+
+2026-12-29 후속: [Linux 6.8 실커널 결과](connection-identity-6.8.ko.md).
+두 워커의 임시 진단 Pod에서 TCP fentry/fexit 및 syscall 반환을 대조했다.
+같은 소켓의 재연결에서 cookie 단독 사용은 기각한다. `sk_disconnects`는 검증한
+커널과 경로에서 수명 경계의 후보이며 제품 ABI 채택은 별도 검증 대상이다.
 
 ### Connection epoch와 실제 I/O 귀속의 추가 경계
 

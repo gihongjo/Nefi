@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"time"
 
@@ -27,12 +28,14 @@ type result struct {
 	Attached []string          `json:"attached"`
 	Checks   []string          `json:"checks"`
 	Counts   map[string]counts `json:"counts,omitempty"`
+	IO       *ioStats          `json:"io,omitempty"`
+	Cost     *costResult       `json:"cost,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Verifier string            `json:"verifier,omitempty"`
 }
 
 func main() {
-	mode := flag.String("mode", "load", "load (no attach), or self-test (temporary TCP hooks, own PID namespace/TGID only)")
+	mode := flag.String("mode", "load", "load, self-test, identity-load, identity-test, cost-test or control (only test modes attach)")
 	flag.Parse()
 	r := result{Arch: runtime.GOARCH, Mode: *mode}
 	var uname unix.Utsname
@@ -57,7 +60,15 @@ func main() {
 }
 
 func run(mode string, r *result) error {
-	if mode != "load" && mode != "self-test" {
+	if mode == "control" {
+		p, err := newPair()
+		if err != nil {
+			return err
+		}
+		defer p.close()
+		return exchange(p.client, p.server)
+	}
+	if mode != "load" && mode != "self-test" && mode != "identity-load" && mode != "identity-test" && mode != "cost-test" {
 		return fmt.Errorf("invalid mode %q", mode)
 	}
 	var ns unix.Stat_t
@@ -65,6 +76,9 @@ func run(mode string, r *result) error {
 		return fmt.Errorf("PID namespace: %w", err)
 	}
 	s := scope{Device: ns.Dev, Inode: ns.Ino, TGID: uint32(os.Getpid())}
+	if mode == "identity-load" || mode == "identity-test" || mode == "cost-test" {
+		return runIdentity(s, mode, r)
+	}
 	m, err := ebpf.NewMap(&ebpf.MapSpec{
 		Name: "nefi_cookie", Type: ebpf.Hash, KeySize: 8, ValueSize: 16, MaxEntries: maxSockets,
 	})
@@ -109,57 +123,61 @@ func run(mode string, r *result) error {
 	return selfTest(m, r)
 }
 
-type pair struct{ client, server int }
+type pair struct{ client, server, listener int }
 
 func newPair() (p pair, err error) {
-	p = pair{-1, -1}
-	listener, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	p = pair{-1, -1, -1}
+	p.listener, err = unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return p, err
 	}
-	defer unix.Close(listener)
 	defer func() {
 		if err != nil {
 			p.close()
 		}
 	}()
-	if err = unix.Bind(listener, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+	if err = unix.Bind(p.listener, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 		return p, err
 	}
-	if err = unix.Listen(listener, 1); err != nil {
-		return p, err
-	}
-	address, err := unix.Getsockname(listener)
-	if err != nil {
+	if err = unix.Listen(p.listener, 1); err != nil {
 		return p, err
 	}
 	if p.client, err = unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0); err != nil {
 		return p, err
 	}
-	if err = unix.Connect(p.client, address); err != nil {
-		return p, err
+	err = p.connect()
+	return p, err
+}
+
+func (p *pair) connect() error {
+	address, err := unix.Getsockname(p.listener)
+	if err != nil {
+		return err
 	}
-	if p.server, _, err = unix.Accept4(listener, unix.SOCK_CLOEXEC); err != nil {
-		return p, err
+	if err = unix.Connect(p.client, address); err != nil {
+		return err
+	}
+	if p.server, _, err = unix.Accept4(p.listener, unix.SOCK_CLOEXEC); err != nil {
+		return err
 	}
 	for _, fd := range []int{p.client, p.server} {
 		if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 5}); err != nil {
-			return p, err
+			return err
 		}
 		if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &unix.Timeval{Sec: 5}); err != nil {
-			return p, err
+			return err
 		}
 	}
-	return p, nil
+	return nil
 }
 
 func (p *pair) close() {
-	for _, fd := range []int{p.client, p.server} {
+	for _, fd := range []int{p.client, p.server, p.listener} {
 		if fd >= 0 {
 			unix.Close(fd)
 		}
 	}
-	p.client, p.server = -1, -1
+	p.client, p.server, p.listener = -1, -1, -1
 }
 
 func socketCookie(fd int) (uint64, error) {
@@ -262,7 +280,7 @@ func selfTest(m *ebpf.Map, r *result) error {
 	select {
 	case err := <-done:
 		if err != nil {
-			return err
+			return fmt.Errorf("old in-flight read: %w", err)
 		}
 	case <-time.After(6 * time.Second):
 		return errors.New("old read did not finish")
@@ -275,6 +293,11 @@ func selfTest(m *ebpf.Map, r *result) error {
 	}
 	r.Checks = append(r.Checks, "dup3 FD replacement separates sockets; in-flight read remains on old socket")
 
+	// Exercise an unrelated TGID in the same PID namespace before checking
+	// exact map contents. It must complete its own TCP exchange invisibly.
+	if err := exec.Command("/proc/self/exe", "-mode", "control").Run(); err != nil {
+		return fmt.Errorf("excluded TGID fixture: %w", err)
+	}
 	expected := map[uint64]counts{
 		0: {}, oldCookie: {Send: 3, Recv: 1}, serverCookie: {Send: 1, Recv: 3},
 		freshCookie: {Send: 1}, freshServerCookie: {Recv: 1},
@@ -297,6 +320,7 @@ func selfTest(m *ebpf.Map, r *result) error {
 		r.Counts[fmt.Sprint(cookie)] = c
 	}
 	r.Checks = append(r.Checks, "I/O helper agrees with SO_COOKIE; exact directional entry counts; no zero/unknown cookie or extra socket")
+	r.Checks = append(r.Checks, "child TGID excluded in same PID namespace")
 	return nil
 }
 
