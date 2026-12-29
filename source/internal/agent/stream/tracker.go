@@ -52,6 +52,7 @@ type factory func(uint8) session
 
 var sessions = [256]factory{
 	model.ProtoHTTP:  orderedSession,
+	model.ProtoHTTP2: http2Session,
 	model.ProtoRedis: orderedSession,
 	model.ProtoPgSQL: postgresSession,
 	model.ProtoMySQL: mysqlSession,

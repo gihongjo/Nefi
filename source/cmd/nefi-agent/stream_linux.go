@@ -21,6 +21,11 @@ func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.Ev
 	m := results.First
 	md := agentgrpc.EventMetadata{LatencyNs: m.Latency}
 	switch protocol {
+	case model.ProtoHTTP2:
+		md.GRPCStreamID, md.GRPCPath, md.GRPCStatus = m.StreamID, m.Resource, m.Code
+		if !m.Complete {
+			md.GRPCStatus = -1
+		}
 	case model.ProtoHTTP:
 		md.HTTPMethod, md.HTTPPath, md.HTTPContentType = m.Operation, m.Resource, m.ContentType
 		md.HTTPStatus, md.UnmatchedHTTP = m.Code, m.Code != 0 && !m.Complete
@@ -53,7 +58,7 @@ func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.Ev
 	}
 	for _, v := range results.More {
 		md.Additional = append(md.Additional, &nefiv1.AdditionalResult{
-			Operation: v.Operation, Resource: v.Resource, StatusCode: v.Code, LatencyNs: v.Latency, Status: v.Status,
+			Operation: v.Operation, Resource: v.Resource, StatusCode: v.Code, LatencyNs: v.Latency, Status: v.Status, GrpcStreamId: v.StreamID,
 		})
 	}
 	return md

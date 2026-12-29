@@ -131,6 +131,21 @@ func TestSemanticRecordFieldsTreatsTLSRedisMetadataAsRedis(t *testing.T) {
 	}
 }
 
+func TestMultiplexedGRPCResults(t *testing.T) {
+	ev := &nefiv1.TraceEvent{Protocol: uint32(model.ProtoHTTP2), GrpcStreamId: 3, GrpcPath: "/svc/B", GrpcStatus: 13, MsgSize: 80,
+		AdditionalResults: []*nefiv1.AdditionalResult{{GrpcStreamId: 1, Resource: "/svc/A", LatencyNs: 27}}}
+	var seen int
+	EachResult(ev, func(v *nefiv1.TraceEvent) {
+		seen++
+		if seen == 2 && (v.GrpcStreamId != 1 || v.GrpcPath != "/svc/A" || v.GrpcStatus != 0 || v.LatencyNs != 27 || v.MsgSize != 0) {
+			t.Fatal("additional stream lost or I/O duplicated")
+		}
+	})
+	if seen != 2 {
+		t.Fatal(seen)
+	}
+}
+
 func TestAggregator_GRPCSuccess(t *testing.T) {
 	s := newFakeStore()
 	a := New(s)

@@ -300,6 +300,12 @@ func headersBlock(f Frame, payload []byte) ([]byte, bool) {
 	return block, true
 }
 
+// HeaderFragment strips padding and priority fields from a complete HEADERS
+// frame. The caller owns CONTINUATION ordering and HPACK state.
+func HeaderFragment(flags uint8, payload []byte) ([]byte, bool) {
+	return headersBlock(Frame{Flags: flags}, payload)
+}
+
 func parseHeadersBlock(f Frame, block []byte, decoder *hpack.Decoder) *Result {
 	headers, err := decoder.DecodeFull(block)
 	if err != nil {

@@ -399,6 +399,7 @@ type AdditionalResult struct {
 	StatusCode    int32                  `protobuf:"varint,3,opt,name=status_code,json=statusCode,proto3" json:"status_code,omitempty"`
 	LatencyNs     uint64                 `protobuf:"varint,4,opt,name=latency_ns,json=latencyNs,proto3" json:"latency_ns,omitempty"`
 	Status        string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`
+	GrpcStreamId  uint32                 `protobuf:"varint,6,opt,name=grpc_stream_id,json=grpcStreamId,proto3" json:"grpc_stream_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -466,6 +467,13 @@ func (x *AdditionalResult) GetStatus() string {
 		return x.Status
 	}
 	return ""
+}
+
+func (x *AdditionalResult) GetGrpcStreamId() uint32 {
+	if x != nil {
+		return x.GrpcStreamId
+	}
+	return 0
 }
 
 type AgentTelemetry struct {
@@ -1033,7 +1041,7 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"\x0eunmatched_http\x18- \x01(\bR\runmatchedHttp\x1aE\n" +
 	"\x17SemanticAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xa4\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xca\x01\n" +
 	"\x10AdditionalResult\x12\x1c\n" +
 	"\toperation\x18\x01 \x01(\tR\toperation\x12\x1a\n" +
 	"\bresource\x18\x02 \x01(\tR\bresource\x12\x1f\n" +
@@ -1041,7 +1049,8 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"statusCode\x12\x1d\n" +
 	"\n" +
 	"latency_ns\x18\x04 \x01(\x04R\tlatencyNs\x12\x16\n" +
-	"\x06status\x18\x05 \x01(\tR\x06status\"\x89\x10\n" +
+	"\x06status\x18\x05 \x01(\tR\x06status\x12$\n" +
+	"\x0egrpc_stream_id\x18\x06 \x01(\rR\fgrpcStreamId\"\x89\x10\n" +
 	"\x0eAgentTelemetry\x12\x1f\n" +
 	"\vevents_read\x18\x01 \x01(\x04R\n" +
 	"eventsRead\x12'\n" +

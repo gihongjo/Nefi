@@ -31,6 +31,12 @@ func protocolCases() []exchange {
 	cmd := my(0, "\x03UPDATE accounts SET id=1")
 	ok := my(1, "\x00\x00\x00\x02\x00\x00\x00")
 	return []exchange{
+		{model.ProtoHTTP2, []wireStep{
+			{false, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", ""},
+			{false, "\x00\x00\x06\x01\x05\x00\x00\x00\x01\x04\x04/s/m", ""},
+			{true, "\x00\x00\x0f\x01\x05", ""},
+			{true, "\x00\x00\x00\x01\x00\x0bgrpc-status\x010", "gRPC"},
+		}},
 		{model.ProtoMySQL, []wireStep{
 			{true, my(0, "\x0a8.0\x00"+string(make([]byte, 32))), ""},
 			{false, my(1, string(make([]byte, 32))), ""},

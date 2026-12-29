@@ -20,6 +20,8 @@ func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
 			Protocol: ev.Protocol, Direction: ev.Direction, LatencyNs: r.LatencyNs,
 		}
 		switch model.Protocol(ev.Protocol) {
+		case model.ProtoHTTP2:
+			v.GrpcPath, v.GrpcStatus, v.GrpcStreamId = r.Resource, r.StatusCode, r.GrpcStreamId
 		case model.ProtoHTTP:
 			v.HttpMethod, v.HttpPath, v.HttpStatus = r.Operation, r.Resource, r.StatusCode
 		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:

@@ -16,6 +16,7 @@ type Result struct {
 type Message struct {
 	Operation, Resource, ContentType, Status string
 	Code                                     int32
+	StreamID                                 uint32
 	Latency                                  uint64
 	Complete                                 bool
 	KeyCount                                 int

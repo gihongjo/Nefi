@@ -6,6 +6,7 @@ import (
 
 	agentgrpc "github.com/gihongjo/nefi/internal/agent/grpc"
 	"github.com/gihongjo/nefi/internal/model"
+	"golang.org/x/net/http2/hpack"
 )
 
 type wireReplay struct {
@@ -13,6 +14,29 @@ type wireReplay struct {
 	proto model.Protocol
 	pos   [2]uint64
 	ts    uint64
+}
+
+func TestTrackedGRPCMultiplex(t *testing.T) {
+	headers := func(id uint32, name, val string) []byte {
+		return buildSemanticHeadersFrame(id, 5, []hpack.HeaderField{{Name: name, Value: val}})
+	}
+	w := wireReplay{proto: model.ProtoHTTP2}
+	w.send(0, http2Preface, headers(1, ":path", "/svc/a?token=x"), headers(3, ":path", "/svc/b"))
+	f := headers(3, "grpc-status", "13")
+	head := buildSemanticHeadersFrameFromBlock(3, 1, f[9:11])
+	cont := buildSemanticHeadersFrameFromBlock(3, 4, f[11:])
+	cont[3] = 9
+	w.send(1, head[:3])
+	w.send(1, head[3:])
+	got := w.send(1, cont, headers(1, "grpc-status", "0"))
+	if got.GRPCPath != "/svc/b" || got.GRPCStatus != 13 || got.LatencyNs != 1 || len(got.Additional) != 1 || got.Additional[0].GrpcStreamId != 1 || got.Additional[0].Resource != "/svc/a" {
+		t.Fatalf("multiplex: %+v", got)
+	}
+	w.send(0, headers(5, ":path", "/svc/c"))
+	w.send(1, []byte{0, 0, 4, 3, 0, 0, 0, 0, 5, 0, 0, 0, 8})
+	if w.send(1, headers(5, "grpc-status", "0")).GRPCPath != "" {
+		t.Fatal("reset stream paired")
+	}
 }
 
 func TestTrackedMySQL(t *testing.T) {

@@ -90,6 +90,7 @@ message AdditionalResult {
   int32 status_code = 3;
   uint64 latency_ns = 4;
   string status = 5;
+  uint32 grpc_stream_id = 6;
 }
 
 message AgentTelemetry {
