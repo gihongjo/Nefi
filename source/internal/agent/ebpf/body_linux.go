@@ -13,12 +13,16 @@ import (
 )
 
 type CaptureOptions struct {
-	TrackTCP    bool // opt in to verified syscall/TCP binding
-	BodyRingMiB int  // zero leaves the optional slot empty
-	ForceInline bool // explicit payload debugging only
+	TrackTCP        bool // opt in to verified syscall/TCP binding
+	TrackTCPRingMiB int  // zero uses the embedded main ring size
+	BodyRingMiB     int  // zero leaves the optional slot empty
+	ForceInline     bool // explicit payload debugging only
 }
 
 func (o CaptureOptions) Validate() error {
+	if n := o.TrackTCPRingMiB; n != 0 && n != 4 && !(n == 8 && o.TrackTCP) {
+		return fmt.Errorf("--track-tcp-ring-mib must be 4 or 8 (8 requires --track-tcp)")
+	}
 	n := o.BodyRingMiB
 	if n < 0 || n > 32 || n&(n-1) != 0 {
 		return fmt.Errorf("HTTP body ring must be disabled or a power of two up to 32 MiB")

@@ -32,8 +32,18 @@ func TestTCPTrackingOptIn(t *testing.T) {
 	if parseConfigForTest(t).captureOptions().TrackTCP {
 		t.Fatal("enabled TCP hooks by default")
 	}
-	if opts := parseConfigForTest(t, "--track-tcp").captureOptions(); !opts.TrackTCP || opts.BodyRingMiB != 0 {
+	if opts := parseConfigForTest(t, "--track-tcp").captureOptions(); !opts.TrackTCP || opts.BodyRingMiB != 0 || opts.TrackTCPRingMiB != 4 {
 		t.Fatal("TCP tracking must be independent of body capture")
+	}
+	if opts := parseConfigForTest(t, "--track-tcp", "--track-tcp-ring-mib=8").captureOptions(); opts.Validate() != nil || opts.TrackTCPRingMiB != 8 || opts.BodyRingMiB != 0 {
+		t.Fatal("explicit tracked burst configuration lost")
+	}
+	cfg := parseConfigForTest(t)
+	for _, n := range []int{8, 0, 16} {
+		cfg.trackTCP, cfg.trackTCPRingMiB = n != 8, n
+		if validateAgentConfig(cfg) == nil {
+			t.Fatal("accepted unverified ring setting")
+		}
 	}
 }
 
@@ -122,6 +132,7 @@ func TestValidateAgentConfigAllowsLogPayloadWithUnsafeEnv(t *testing.T) {
 
 func validAgentConfigForTest() agentConfig {
 	return agentConfig{
+		trackTCPRingMiB:           4,
 		allowedPIDRefreshInterval: defaultAllowedPIDRefreshInterval,
 		grpcUprobeScanInterval:    defaultGRPCUprobeScanInterval,
 		connScanInterval:          defaultConnScanInterval,

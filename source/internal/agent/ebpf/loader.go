@@ -84,6 +84,9 @@ func loadWithCapture(spec *ciliumebpf.CollectionSpec, opts CaptureOptions) (*Loa
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
+	if opts.TrackTCP && opts.TrackTCPRingMiB != 0 {
+		spec.Maps["events"].MaxEntries = uint32(opts.TrackTCPRingMiB) << 20
+	}
 	logKernelCapabilities()
 	kernelTypes, err := forkKernelTypes()
 	if err != nil {

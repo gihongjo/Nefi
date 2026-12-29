@@ -118,6 +118,7 @@ type agentConfig struct {
 	logPayload                   bool
 	httpBody                     bool
 	trackTCP                     bool
+	trackTCPRingMiB              int
 	httpBodyRingMiB              int
 	allowedPIDRefreshInterval    time.Duration
 	grpcUprobeScanInterval       time.Duration
@@ -156,6 +157,7 @@ func parseConfig() agentConfig {
 	flag.BoolVar(&cfg.logPayload, "log-payload", false, "print captured payload to agent stdout; requires NEFI_UNSAFE_ALLOW_LOG_PAYLOAD=1")
 	flag.BoolVar(&cfg.httpBody, "http-body", false, "capture large HTTP/1 continuations in a separate local ring (no export)")
 	flag.BoolVar(&cfg.trackTCP, "track-tcp", false, "require verified TCP byte positions for HTTP/1 and Redis correlation")
+	flag.IntVar(&cfg.trackTCPRingMiB, "track-tcp-ring-mib", 4, "main capture ring in MiB (4 or 8; 8 requires --track-tcp)")
 	flag.IntVar(&cfg.httpBodyRingMiB, "http-body-ring-mib", 8, "optional HTTP body ring size in MiB (1, 2, 4, 8, 16, 32)")
 	flag.DurationVar(&cfg.allowedPIDRefreshInterval, "allowed-pid-refresh-interval", defaultAllowedPIDRefreshInterval, "interval for reconciling the BPF allowed PID/cgroup allowlist")
 	flag.DurationVar(&cfg.grpcUprobeScanInterval, "grpc-uprobe-scan-interval", defaultGRPCUprobeScanInterval, "interval for scanning opt-in processes for Go gRPC uprobes")
@@ -198,11 +200,14 @@ func validateAgentConfig(cfg agentConfig) error {
 	if cfg.httpBody && cfg.httpBodyRingMiB == 0 {
 		return fmt.Errorf("--http-body-ring-mib must be positive")
 	}
+	if cfg.trackTCPRingMiB == 0 {
+		return fmt.Errorf("--track-tcp-ring-mib must be 4 or 8")
+	}
 	return cfg.captureOptions().Validate()
 }
 
 func (cfg agentConfig) captureOptions() agentebpf.CaptureOptions {
-	opts := agentebpf.CaptureOptions{ForceInline: cfg.logPayload, TrackTCP: cfg.trackTCP}
+	opts := agentebpf.CaptureOptions{ForceInline: cfg.logPayload, TrackTCP: cfg.trackTCP, TrackTCPRingMiB: cfg.trackTCPRingMiB}
 	if cfg.httpBody {
 		opts.BodyRingMiB = cfg.httpBodyRingMiB
 	}

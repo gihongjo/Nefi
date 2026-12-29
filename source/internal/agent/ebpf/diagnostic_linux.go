@@ -11,6 +11,10 @@ import (
 // NewDiagnosticLoader only changes the private fixture's ring. Zero tests the
 // embedded production size; an explicit size is for controlled comparisons.
 func NewDiagnosticLoader(mib int, opts CaptureOptions) (*Loader, error) {
+	if opts.TrackTCP {
+		opts.TrackTCPRingMiB = mib
+		return NewWithCapture(opts)
+	}
 	if mib == 0 {
 		return NewWithCapture(opts)
 	}
