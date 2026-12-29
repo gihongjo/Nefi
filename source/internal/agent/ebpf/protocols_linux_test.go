@@ -30,7 +30,22 @@ func protocolCases() []exchange {
 	my := func(seq byte, s string) string { return string([]byte{byte(len(s)), 0, 0, seq}) + s }
 	cmd := my(0, "\x03UPDATE accounts SET id=1")
 	ok := my(1, "\x00\x00\x00\x02\x00\x00\x00")
+	kafka := func(body string) string { return string(binary.BigEndian.AppendUint32(nil, uint32(len(body)))) + body }
+	produce := kafka("\x00\x00\x00\x02\x00\x00\x00\x07\x00\x00\x00\x01\x00\x00\x00\x10\x00\x00\x00\x01\x00\x01t\x00\x00\x00\x00")
+	reply := kafka("\x00\x00\x00\x07\x00\x00\x00\x01\x00\x01t\x00\x00\x00\x01" + string(make([]byte, 14)))
+	method := func(body string) string { return "\x01\x00\x01" + kafka(body) + "\xce" }
 	return []exchange{
+		{model.ProtoKafka, []wireStep{
+			{false, produce[:12], ""}, {false, produce[12:], ""},
+			{true, reply[:4], ""}, {true, reply[4:], "PRODUCE"},
+		}},
+		{model.ProtoAMQP, []wireStep{
+			{false, "AMQP\x00\x00\x09\x01", ""},
+			{false, method("\x00\x55\x00\x0a\x00"), ""},
+			{true, method("\x00\x55\x00\x0b"), ""},
+			{false, method("\x00\x3c\x00\x28\x00\x00\x01x\x01y\x00"), ""},
+			{true, method("\x00\x3c\x00\x50\x00\x00\x00\x00\x00\x00\x00\x01\x00"), "PUBLISH"},
+		}},
 		{model.ProtoHTTP2, []wireStep{
 			{false, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", ""},
 			{false, "\x00\x00\x06\x01\x05\x00\x00\x00\x01\x04\x04/s/m", ""},

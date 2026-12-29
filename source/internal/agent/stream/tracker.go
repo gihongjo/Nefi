@@ -56,6 +56,8 @@ var sessions = [256]factory{
 	model.ProtoRedis: orderedSession,
 	model.ProtoPgSQL: postgresSession,
 	model.ProtoMySQL: mysqlSession,
+	model.ProtoKafka: kafkaSession,
+	model.ProtoAMQP:  amqpSession,
 }
 
 func orderedSession(first uint8) session { return &ordered{request: first} }

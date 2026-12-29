@@ -49,6 +49,9 @@ func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.Ev
 		md.SemanticOperation, md.SemanticResource = m.Operation, m.Resource
 		md.SemanticAttributes, md.SemanticTruncated = m.Attributes, m.Truncated
 		md.SemanticStatus, md.SemanticStatusCode = m.Status, m.Code
+		if m.Status == "OBSERVED" {
+			md.SemanticResult = model.SemanticResultObserved
+		}
 		if m.Complete {
 			md.SemanticResult = model.SemanticResultSuccess
 			if m.Code != 0 {

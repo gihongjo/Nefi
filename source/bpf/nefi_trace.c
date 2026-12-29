@@ -919,6 +919,30 @@ struct infer_result_t {
 	u8 msg_type;
 };
 
+// Only at TCP byte zero: recognize setup before the first semantic command.
+// Kafka's declared size is the frame length, not the current syscall size.
+static __noinline u8 infer_setup(const char *b, u32 n, u64 mask)
+{
+	if (protocol_enabled(mask, PROTO_MYSQL) && n >= 6 && (u8)b[0] >= 32 &&
+	    !b[1] && !b[2] && !b[3] && b[4] == 10 && b[5] >= '0' && b[5] <= '9')
+		return PROTO_MYSQL;
+	if (protocol_enabled(mask, PROTO_PGSQL) &&
+	    ((n >= 9 && read_big_endian_s32(b) >= 9 && read_big_endian_s32(b) <= 8192 &&
+	      read_big_endian_s32(b + 4) == 196608 && b[8] >= 'a' && b[8] <= 'z') ||
+	     (n >= 5 && b[0] == 'P' && read_big_endian_s32(b + 1) >= 8 &&
+	      read_big_endian_s32(b + 1) < 8192)))
+		return PROTO_PGSQL;
+	if (protocol_enabled(mask, PROTO_AMQP) && n >= 8 &&
+	    read_big_endian_s32(b) == 0x414d5150 && read_big_endian_s32(b + 4) == 0x00000901)
+		return PROTO_AMQP;
+	if (protocol_enabled(mask, PROTO_KAFKA) && n >= 12 &&
+	    read_big_endian_s32(b) >= 10 && read_big_endian_s32(b) <= 8188 &&
+	    !b[4] && (b[5] == 0 || b[5] == 1 || b[5] == 18 || b[5] == 3) &&
+	    !b[6] && (u8)b[7] <= KAFKA_MAX_API_VERSION && read_big_endian_s32(b + 8) >= 0)
+		return PROTO_KAFKA;
+	return PROTO_UNKNOWN;
+}
+
 static __always_inline struct infer_result_t infer_protocol(
 	const char *buf, u32 count, struct conn_state_t *cs, u64 enabled_mask)
 {
@@ -1044,27 +1068,15 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		mtype = MSG_UNKNOWN;
 	} else {
 		struct infer_result_t r = infer_protocol(probe, probe_len, cs, proto_mask);
-		// Recognize connection setup before the first query. These signatures
-		// only apply at verified byte zero, not arbitrary midstream payloads.
-		if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
-		    !probe_status && protocol_enabled(proto_mask, PROTO_MYSQL) && probe_len >= 6 &&
-		    (u8)probe[0] >= 32 && !probe[1] && !probe[2] && !probe[3] &&
-		    probe[4] == 10 && probe[5] >= '0' && probe[5] <= '9')
-			r.protocol = PROTO_MYSQL;
-		else if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
-		    !probe_status && protocol_enabled(proto_mask, PROTO_PGSQL) &&
-		    ((probe_len >= 9 && read_big_endian_s32(probe) >= 9 &&
-		      read_big_endian_s32(probe) <= 8192 && read_big_endian_s32(probe + 4) == 196608 &&
-		      probe[8] >= 'a' && probe[8] <= 'z') ||
-		     (probe_len >= 5 && probe[0] == 'P' && read_big_endian_s32(probe + 1) >= 8 &&
-		      read_big_endian_s32(probe + 1) < 8192)))
-			r.protocol = PROTO_PGSQL;
 		// The first fragment may be shorter than the normal inference window.
 		if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
-		    r.protocol == PROTO_UNKNOWN && !probe_status) {
-			if (protocol_enabled(proto_mask, PROTO_HTTP) && http_start(probe))
+		    !probe_status) {
+			u8 setup = infer_setup(probe, probe_len, proto_mask);
+			if (setup != PROTO_UNKNOWN)
+				r.protocol = setup;
+			else if (r.protocol == PROTO_UNKNOWN && protocol_enabled(proto_mask, PROTO_HTTP) && http_start(probe))
 				r.protocol = PROTO_HTTP;
-			else if (protocol_enabled(proto_mask, PROTO_REDIS) && probe[0] == '*' &&
+			else if (r.protocol == PROTO_UNKNOWN && protocol_enabled(proto_mask, PROTO_REDIS) && probe[0] == '*' &&
 				 probe_len >= 2 && probe[1] >= '1' && probe[1] <= '9')
 				r.protocol = PROTO_REDIS;
 		}

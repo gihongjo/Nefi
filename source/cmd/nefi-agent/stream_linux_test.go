@@ -16,6 +16,42 @@ type wireReplay struct {
 	ts    uint64
 }
 
+func TestTrackedKafka(t *testing.T) {
+	w := wireReplay{proto: model.ProtoKafka}
+	q := kafkaSemanticProduceRequest(1, "orders")
+	w.send(0, q[:4])
+	w.send(0, q[4:], kafkaSemanticFetchRequest(2, "events"))
+	got := w.send(1, kafkaSemanticFetchResponse(2, "events", 0), kafkaSemanticProduceResponse(1, "orders", 6))
+	if got.SemanticOperation != "FETCH" || got.LatencyNs != 1 || len(got.Additional) != 1 || got.Additional[0].StatusCode != 6 || got.Additional[0].LatencyNs != 2 {
+		t.Fatal(got, w.e.streams.Stats)
+	}
+	w.send(0, q, q)
+	if w.send(1, kafkaSemanticProduceResponse(1, "orders", 0)).SemanticResult != 0 {
+		t.Fatal("duplicate ID paired")
+	}
+}
+
+func TestTrackedAMQP(t *testing.T) {
+	w := wireReplay{proto: model.ProtoAMQP}
+	pub := amqpSemanticPublishFrame("x", "a")
+	other := amqpSemanticPublishFrame("x", "b")
+	other[2] = 2
+	w.send(1, amqpSemanticConfirmSelectFrame(1), amqpSemanticConfirmSelectFrame(2))
+	w.send(1, pub, other, pub[:5])
+	w.send(1, pub[5:])
+	got := w.send(0, amqpSemanticAckFrame(1, 2, true))
+	if got.SemanticOperation != "PUBLISH" || got.SemanticStatus != "ACK" || len(got.Additional) != 1 || got.Additional[0].Resource != got.SemanticResource {
+		t.Fatal(got)
+	}
+	if got := w.send(0, amqpSemanticNackFrame(2, 1, false)); got.SemanticResult != model.SemanticResultError || got.SemanticAttributes["routing_key"] != "b" {
+		t.Fatal(got)
+	}
+	w.send(1, pub, amqpSemanticCloseFrame(1, false, 200))
+	if w.send(0, amqpSemanticAckFrame(1, 3, false)).SemanticResult != 0 {
+		t.Fatal("stale channel")
+	}
+}
+
 func TestTrackedGRPCMultiplex(t *testing.T) {
 	headers := func(id uint32, name, val string) []byte {
 		return buildSemanticHeadersFrame(id, 5, []hpack.HeaderField{{Name: name, Value: val}})
