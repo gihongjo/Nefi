@@ -51,7 +51,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
   support/tools/connection-lifecycle/probe.go \
   support/tools/connection-lifecycle/main_linux.go \
   support/tools/connection-lifecycle/identity_linux.go \
-  support/tools/connection-lifecycle/cost_linux.go
+  support/tools/connection-lifecycle/cost_linux.go \
+  support/tools/connection-lifecycle/inflight_linux.go
 ```
 
 허가된 격리 Linux 환경에서 프로그램 load만 검사한다. **기본값은 attach하지 않는다.**
@@ -83,12 +84,47 @@ python3 support/scripts/ci/verify-connection-identity.py --context lab --nodes k
 기존 Agent 이미지에서 `BPF`, `PERFMON` capability와 `Unconfined` seccomp를 사용한다.
 host PID/network, hostPath, 서비스 계정 토큰 없이 자체 PID namespace에서 실행한다.
 단일 syscall 재현을 위해 진단 프로세스에만 `GOMAXPROCS=1`, `GODEBUG=asyncpreemptoff=1`을
-설정한다. 중단된 호출을 재시도해 관측 건수를 왜곡하지 않는다.
+설정한다. 의도한 `EINTR` 대조군에서는 중단과 재시도를 별도 호출로 센다.
 
 JSON에 `kernel`, `arch`, `mode`, `loaded`, `attached`, `checks`를 기록한다.
 실패 시 exit code 1과 `error`, 가능한 경우 verifier log를 반환한다.
 부분적인 `loaded`/`checks`가 있어도 실패 결과를 성공으로 해석하지 않는다.
 `load` 성공만으로 I/O cookie 일치, lifecycle 또는 semantic 정확성을 주장하지 않는다.
+
+## 진행 중인 syscall 맵 비교
+
+`--maps`에서만 로컬 BPF용 clang과 Linux/libbpf 헤더를 사용한다. `CLANG`으로 실행
+파일을, `CPATH`로 추가 include 경로를 지정할 수 있다. 예를 들어 Ubuntu amd64의
+multiarch 헤더가 자동 탐색되지 않으면 `CPATH=/usr/include/x86_64-linux-gnu`를 지정한다.
+실험용 두 오브젝트는 임시 디렉터리에서 생성해 해당 Pod의 `/work`에만 복사한다.
+
+```bash
+python3 support/scripts/ci/verify-connection-identity.py --context lab \
+  --nodes k8s-worker01 k8s-worker02 --attach --maps split shared lazy bound lazy-bound dynamic --count 5
+python3 support/scripts/ci/verify-connection-identity.py --context lab \
+  --nodes k8s-worker01 k8s-worker02 --attach --maps meter split shared lazy bound lazy-bound --cost --count 20
+```
+
+- `split`: 24B 값, 송·수신별 65,536 슬롯. `dynamic`: `split`에서 할당만 동적으로 변경.
+  `shared`: 40B 값, 단일 선할당 65,536 슬롯.
+  `lazy`: 40B 값, 단일 131,072 슬롯, `BPF_F_NO_PREALLOC`.
+- `bound`, `lazy-bound`: 각각 `shared`, `lazy`에 TCP 진입·반환 hook을 붙인다.
+  TCP 함수의 실제 소켓 cookie·세대와 syscall 방향을 검사한다.
+- `map-test`는 `raw_tp/sys_enter`, `raw_tp/sys_exit`, `raw_tp/sched_process_exit`를
+  사용한다. 자기 namespace와 TGID에서 실험 스레드만 등록한다. 24B 공간은 실제
+  포인터 대신 빈 자리다. read/write, readv/writev, sendto/recvfrom, sendmsg/recvmsg를
+  대조하고, 수신을 차단한 채 다른 스레드가 송신한 뒤 SIGURG로 읽기를 중단한다.
+  같은 스레드가 재시도하며 종료 직전에는 미정리 항목을 주입해 종료 정리를 확인한다.
+- 포화 검사는 TGID=0인 합성 키로 채운 뒤 실제 TCP 송수신의 등록 성공·실패와
+  공간 회수 후 재등록을 대조한다. 실제 스레드를 수만 개 생성하지 않는다.
+  `--cost`를 추가하면 포화 실험 대신 1,000 I/O 준비 후 40,000 I/O의 프로세스
+  CPU(ns)를 측정한다. 매 반복마다 후보 실행 순서를 뒤집는다.
+- `meter`는 비용 비교 전용이다. 추가 hook을 붙이기 전(`BareCPU`)과 공통 필터·결과
+  계측만 붙인 후(`CPU`)를 비교한다. `Idle`, `Half`, `Full`은 각각 빈 상태,
+  65,536건 주입 후, 최대 용량에서의 맵 `memlock` 바이트다. `Half`는 `shared`와
+  `bound`에서는 이미 최대 용량이다. `Blocked`는 65,536건 주입 직후 거부된
+  I/O 수다. `Rejected`, `Recovered`는 각각 포화와 여유 슬롯 회수 후의 대조 결과다.
+  `Faults`는 등록 후 상태를 훼손해 정상 완료로 잘못 기록되지 않음을 확인한 횟수다.
 
 ## 안전 범위
 

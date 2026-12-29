@@ -30,12 +30,19 @@ type result struct {
 	Counts   map[string]counts `json:"counts,omitempty"`
 	IO       *ioStats          `json:"io,omitempty"`
 	Cost     *costResult       `json:"cost,omitempty"`
+	MapTrial *mapTrial         `json:"map_trial,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Verifier string            `json:"verifier,omitempty"`
 }
 
 func main() {
-	mode := flag.String("mode", "load", "load, self-test, identity-load, identity-test, cost-test or control (only test modes attach)")
+	// A locked goroutine exiting on Go's initial thread parks it rather
+	// than destroying it. Keep that thread out of the thread-exit fixture.
+	if os.Getenv("NEFI_MAP") != "" {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
+	mode := flag.String("mode", "load", "load, self-test, identity-load, identity-test, cost-test, map-test or control (only test modes attach)")
 	flag.Parse()
 	r := result{Arch: runtime.GOARCH, Mode: *mode}
 	var uname unix.Utsname
@@ -68,7 +75,7 @@ func run(mode string, r *result) error {
 		defer p.close()
 		return exchange(p.client, p.server)
 	}
-	if mode != "load" && mode != "self-test" && mode != "identity-load" && mode != "identity-test" && mode != "cost-test" {
+	if mode != "load" && mode != "self-test" && mode != "identity-load" && mode != "identity-test" && mode != "cost-test" && mode != "map-test" {
 		return fmt.Errorf("invalid mode %q", mode)
 	}
 	var ns unix.Stat_t
@@ -76,6 +83,9 @@ func run(mode string, r *result) error {
 		return fmt.Errorf("PID namespace: %w", err)
 	}
 	s := scope{Device: ns.Dev, Inode: ns.Ino, TGID: uint32(os.Getpid())}
+	if mode == "map-test" {
+		return runMapTrial(s, r)
+	}
 	if mode == "identity-load" || mode == "identity-test" || mode == "cost-test" {
 		return runIdentity(s, mode, r)
 	}

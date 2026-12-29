@@ -9,7 +9,7 @@ trap 'rm -r "$tmp_dir"' EXIT
 
 echo "[ci] lifecycle probe evidence checks (no BPF load/attach)"
 linux_files=("$PROBE/probe.go" "$PROBE/main_linux.go" "$PROBE/identity_linux.go" "$PROBE/cost_linux.go"
-             "$PROBE/probe_test.go" "$PROBE/main_linux_test.go")
+             "$PROBE/inflight_linux.go" "$PROBE/probe_test.go" "$PROBE/main_linux_test.go")
 go test "$PROBE/btf-inspect/main.go" "$PROBE/btf-inspect/main_test.go"
 if [ "$(go env GOOS)" = linux ]; then
   go test "${linux_files[@]}"
