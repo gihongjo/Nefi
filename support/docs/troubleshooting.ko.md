@@ -476,11 +476,13 @@ protocol-filtered latency detail의 `sample_count`, `sample_limit`,
 `total_latency_samples`, `matched_events`, `scanned_events`, `scan_limit`,
 `method_summary_count`, `method_summary_limit`, edge-level `avg_latency_ms`,
 `p50_ms`, `p95_ms`, `p99_ms`가 없거나 양수가 아니거나 `p50_ms <= p95_ms <= p99_ms`
-순서를 만족하지 않거나 `sample_count <= total_latency_samples <= matched_events <= scanned_events <= scan_limit`
+순서를 만족하지 않거나 추가 거래가 없을 때 `sample_count <= total_latency_samples <= matched_events <= scanned_events <= scan_limit`
 관계를 만족하지 않으면 latency sample 집계가 비어 있거나 오래된 evidence 포맷을
 재판정한 것이다. `sample_count < total_latency_samples`인데 `samples_truncated=false`이거나
 `method_summary_count > method_summary_limit`인데 `method_summaries_truncated=false`여도
-같은 계열의 stale/invalid evidence로 본다.
+같은 계열의 stale/invalid evidence로 본다. 한 I/O에 여러 최종 응답이 있으면
+`total_latency_samples <= matched_events + additional_result_count`를 적용한다.
+추가 거래는 매칭된 I/O당 최대 63개이며 스캔 수에는 더하지 않는다.
 gate checker는 이 경우 `smoke <detail>.p50_ms is missing or not positive`,
 `smoke <detail>.p50_ms=6 exceeds p95_ms=5`,
 `smoke <detail>.total_latency_samples=3 exceeds matched_events=2`처럼 field-level

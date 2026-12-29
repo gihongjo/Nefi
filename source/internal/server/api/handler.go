@@ -960,7 +960,8 @@ type edgeLatencyResponse struct {
 	WindowSec                int                          `json:"window_sec"`
 	SampleCount              int                          `json:"sample_count"` // 응답에 포함된 LatencyNs>0 샘플 수
 	SampleLimit              int                          `json:"sample_limit"`
-	TotalLatencySamples      int                          `json:"total_latency_samples"` // 스캔한 이벤트 중 LatencyNs>0인 전체 수
+	TotalLatencySamples      int                          `json:"total_latency_samples"` // LatencyNs>0인 거래 수
+	AdditionalResultCount    int                          `json:"additional_result_count,omitempty"`
 	SamplesTruncated         bool                         `json:"samples_truncated"`
 	MatchedEvents            int                          `json:"matched_events"` // 엣지 매칭 이벤트 수 (latency 유무 무관)
 	ScannedEvents            int                          `json:"scanned_events"`
@@ -1055,6 +1056,7 @@ func (h *Handler) getEdgeLatency(c *gin.Context) {
 	// 누락을 구분한다.
 	latencies := make([]float64, 0, edgeLatencySampleLimit)
 	matchedEvents := 0
+	additionalResults := 0
 	totalLatencySamples := 0
 	samplesTruncated := false
 	methods := make(map[edgeMethodKey]edgeMethodAccumulator)
@@ -1091,6 +1093,7 @@ func (h *Handler) getEdgeLatency(c *gin.Context) {
 			}
 		}
 		matchedEvents++
+		additionalResults += len(ev.AdditionalResults)
 		aggregator.EachResult(ev, func(result *nefiv1.TraceEvent) {
 			recordEdgeMethod(methods, result)
 			if result.LatencyNs == 0 {
@@ -1133,6 +1136,7 @@ func (h *Handler) getEdgeLatency(c *gin.Context) {
 		TotalLatencySamples:      totalLatencySamples,
 		SamplesTruncated:         samplesTruncated,
 		MatchedEvents:            matchedEvents,
+		AdditionalResultCount:    additionalResults,
 		ScannedEvents:            len(events),
 		ScanLimit:                edgeLatencyScanLimit,
 		ScanLimited:              scanLimited,

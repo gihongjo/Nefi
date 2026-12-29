@@ -298,8 +298,10 @@ smoke summary의 `unexpected_edges`와
 `matched_events`, `scanned_events`, `scan_limit`, `method_summary_count`,
 `method_summary_limit`, edge-level `avg_latency_ms`, `p50_ms`, `p95_ms`, `p99_ms`가
 양수여야 하며 `p50_ms <= p95_ms <= p99_ms` 순서를 만족해야 한다.
-count 계열은 `sample_count <= total_latency_samples <= matched_events <= scanned_events <= scan_limit`
-관계를 만족해야 한다.
+추가 거래가 없으면 `sample_count <= total_latency_samples <= matched_events <= scanned_events <= scan_limit`
+관계를 만족해야 한다. [TCP 추적](connection-steps.ko.md)에서 하나의 I/O에 여러 응답이
+끝나면 `total_latency_samples`의 상한은 `matched_events + additional_result_count`다.
+`matched_events`와 `scanned_events`는 계속 I/O 단위다.
 `samples_truncated`, `scan_limited`, `method_summaries_truncated`는 bool 값으로
 존재해야 한다. `sample_count < total_latency_samples`이면 `samples_truncated=true`,
 `method_summary_count > method_summary_limit`이면 `method_summaries_truncated=true`여야 한다.

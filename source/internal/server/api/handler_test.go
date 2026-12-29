@@ -2033,6 +2033,26 @@ func TestEdgeProtocolsFromCountsUsesRegistryOrder(t *testing.T) {
 	}
 }
 
+func TestGetEdgeLatencyCoalescedReplies(t *testing.T) {
+	s := &fakeStore{events: []*nefiv1.TraceEvent{{
+		Protocol: 1, Namespace: "ns", PodName: "server-abcdef123-abcde", RemoteNs: "ns", RemotePod: "client-abcdef123-abcde",
+		HttpMethod: "GET", HttpPath: "/one", HttpStatus: 204, LatencyNs: 10_000_000,
+		AdditionalResults: []*nefiv1.AdditionalResult{{Operation: "GET", Resource: "/two", StatusCode: 404, LatencyNs: 30_000_000}},
+	}}}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/topology/edge/latency?src=ns/client&dst=ns/server&protocol=http", nil)
+	newRouter(s).ServeHTTP(w, req)
+	var resp edgeLatencyResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	assertEdgeLatencyResponseInvariants(t, resp)
+	if resp.MatchedEvents != 1 || resp.ScannedEvents != 1 || resp.AdditionalResultCount != 1 ||
+		resp.TotalLatencySamples != 2 || resp.AvgLatencyMs != 20 || len(resp.Methods) != 2 {
+		t.Fatal("coalesced replies must share a single matched I/O")
+	}
+}
+
 func TestGetEdgeLatencyIncludesMethodSummaries(t *testing.T) {
 	s := &fakeStore{events: []*nefiv1.TraceEvent{
 		{
@@ -2693,8 +2713,8 @@ func assertEdgeLatencyResponseInvariants(t *testing.T, resp edgeLatencyResponse)
 	if resp.SampleCount > resp.TotalLatencySamples {
 		t.Fatalf("sample_count %d exceeds total_latency_samples %d", resp.SampleCount, resp.TotalLatencySamples)
 	}
-	if resp.TotalLatencySamples > resp.MatchedEvents {
-		t.Fatalf("total_latency_samples %d exceeds matched_events %d", resp.TotalLatencySamples, resp.MatchedEvents)
+	if resp.AdditionalResultCount > resp.MatchedEvents*63 || resp.TotalLatencySamples > resp.MatchedEvents+resp.AdditionalResultCount {
+		t.Fatalf("invalid sample count %d for %d events and %d extra results", resp.TotalLatencySamples, resp.MatchedEvents, resp.AdditionalResultCount)
 	}
 	if resp.MatchedEvents > resp.ScannedEvents {
 		t.Fatalf("matched_events %d exceeds scanned_events %d", resp.MatchedEvents, resp.ScannedEvents)

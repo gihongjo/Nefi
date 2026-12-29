@@ -675,7 +675,11 @@ def latency_detail_summary_failures(detail: Any, detail_key: str) -> list[str]:
             failures.append(
                 f"{prefix}.samples_truncated={detail.get('samples_truncated')!r} with total_latency_samples={counts['total_latency_samples']} above sample_count={counts['sample_count']}",
             )
-        if counts["total_latency_samples"] > counts["matched_events"]:
+        extra = detail.get("additional_result_count", 0)
+        if type(extra) is not int or not 0 <= extra <= 63 * counts["matched_events"]:
+            failures.append(f"{prefix}.additional_result_count is out of bounds")
+            extra = 0
+        if counts["total_latency_samples"] > counts["matched_events"] + extra:
             failures.append(
                 f"{prefix}.total_latency_samples={counts['total_latency_samples']} exceeds matched_events={counts['matched_events']}",
             )
