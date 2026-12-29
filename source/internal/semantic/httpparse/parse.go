@@ -44,14 +44,14 @@ func ParseInto(payload []byte, dst *Result) bool {
 
 	var fallback *Result
 	if bytes.HasPrefix(payload, []byte("HTTP/")) {
-		if fastHTTP1(payload, "", dst) {
+		if fastHTTP1(payload, "", dst, nil) {
 			return true
 		}
 		fallback = parseResponse(payload)
 	} else {
 		for _, prefix := range httpMethods {
 			if bytes.HasPrefix(payload, []byte(prefix)) {
-				if fastHTTP1(payload[len(prefix):], prefix[:len(prefix)-1], dst) {
+				if fastHTTP1(payload[len(prefix):], prefix[:len(prefix)-1], dst, nil) {
 					return true
 				}
 				fallback = parseRequest(payload)

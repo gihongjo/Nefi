@@ -11,7 +11,7 @@ import (
 // Parse only complete, ordinary HTTP/1 headers. Leave special request targets,
 // folded headers, transfer codings and partial captures to the existing parser.
 // Copy only retained fields: payload belongs to the reusable ring reader.
-func fastHTTP1(data []byte, method string, dst *Result) bool {
+func fastHTTP1(data []byte, method string, dst *Result, framing *Framing) bool {
 	line, headers, ok := bytes.Cut(data, []byte("\r\n"))
 	if !ok {
 		return false
@@ -94,16 +94,54 @@ func fastHTTP1(data []byte, method string, dst *Result) bool {
 			if length {
 				return false
 			}
-			if _, err := strconv.ParseUint(string(bytes.Trim(value, " \t")), 10, 63); err != nil {
+			n, err := strconv.ParseUint(string(bytes.Trim(value, " \t")), 10, 63)
+			if err != nil {
 				return false
 			}
+			if framing != nil {
+				framing.Length, framing.Declared = n, true
+			}
 			length = true
-		case bytes.EqualFold(key, []byte("Transfer-Encoding")), bytes.EqualFold(key, []byte("Trailer")):
-			return false
+		case bytes.EqualFold(key, []byte("Transfer-Encoding")):
+			if framing == nil || framing.Chunked || !bytes.EqualFold(bytes.Trim(value, " \t"), []byte("chunked")) {
+				return false
+			}
+			framing.Chunked = true
+		case bytes.EqualFold(key, []byte("Trailer")):
+			if framing == nil {
+				return false
+			}
 		}
 	}
 	*dst = Result{Method: method, Path: model.FilterHTTPPath(string(path)), StatusCode: status, ContentType: string(contentType)}
 	return true
+}
+
+// Framing describes a complete, strictly parsed head. Do not fall back to a
+// single start line when deciding where the next message begins.
+type Framing struct {
+	Result
+	Length   uint64
+	Declared bool
+	Chunked  bool
+}
+
+func ParseHead(head []byte) (f Framing, ok bool) {
+	method := ""
+	if !bytes.HasPrefix(head, []byte("HTTP/")) {
+		for _, prefix := range httpMethods {
+			if bytes.HasPrefix(head, []byte(prefix)) {
+				method, head = prefix[:len(prefix)-1], head[len(prefix):]
+				break
+			}
+		}
+		if method == "" {
+			return f, false
+		}
+	}
+	ok = fastHTTP1(head, method, &f.Result, &f) && !(f.Chunked && f.Declared) &&
+		(method != "" || f.StatusCode >= 100 && f.StatusCode <= 599)
+	return f, ok
 }
 
 // Skip eight ordinary bytes at a time. For an ASCII byte, subtracting

@@ -14,6 +14,20 @@ func newService() *Service {
 	return &Service{peers: newGRPCPeerTracker()}
 }
 
+func TestOneIOWithMultipleReplies(t *testing.T) {
+	st := store.New(10)
+	defer st.Close()
+	svc := New(st, nil)
+	svc.processTraceEvent(&nefiv1.TraceEvent{
+		Protocol: 1, MsgSize: 108, HttpMethod: "GET", HttpPath: "/one", HttpStatus: 204,
+		AdditionalResults: []*nefiv1.AdditionalResult{{Operation: "GET", Resource: "/two?private=1", StatusCode: 404}},
+	})
+	rows := st.Recent(10)
+	if len(rows) != 1 || rows[0].MsgSize != 108 || len(rows[0].AdditionalResults) != 1 || rows[0].AdditionalResults[0].Resource != "/two" {
+		t.Fatal("result metadata or I/O accounting changed")
+	}
+}
+
 func TestProcessTraceEventIgnoresLegacyPayload(t *testing.T) {
 	st := store.New(10)
 	defer st.Close()

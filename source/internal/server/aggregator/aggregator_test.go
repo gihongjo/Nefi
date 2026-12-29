@@ -51,6 +51,25 @@ func feedAndWait(s *fakeStore, events []*nefiv1.TraceEvent) {
 	time.Sleep(5 * time.Millisecond)
 }
 
+func TestMultipleRepliesAndMissingRequest(t *testing.T) {
+	a := new(Aggregator)
+	ev := &nefiv1.TraceEvent{Protocol: 1, HttpMethod: "GET", HttpPath: "/one", HttpStatus: 204, LatencyNs: 11,
+		AdditionalResults: []*nefiv1.AdditionalResult{{Operation: "GET", Resource: "/two", StatusCode: 404, LatencyNs: 27}}}
+	a.record(ev)
+	a.record(&nefiv1.TraceEvent{Protocol: 1, HttpStatus: 204, UnmatchedHttp: true})
+	a.record(&nefiv1.TraceEvent{Protocol: 1, HttpStatus: 103})
+	var total, latency int64
+	for _, bucket := range a.buckets {
+		for _, count := range bucket.stats {
+			total += int64(count.Total)
+			latency += int64(count.LatencySum)
+		}
+	}
+	if total != 2 || latency != 38 || ev.HttpStatus != 204 {
+		t.Fatalf("results=%d latency=%d", total, latency)
+	}
+}
+
 func TestSemanticRecordFieldsTreatsTLSHTTPMetadataAsHTTP(t *testing.T) {
 	ev := &nefiv1.TraceEvent{
 		Protocol:   uint32(model.ProtoTLS),

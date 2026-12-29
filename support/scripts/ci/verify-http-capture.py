@@ -85,7 +85,11 @@ def compare(peer, trace, observed, role, rounds):
                 premature[side] += 1
             if ev["Status"] >= 200:
                 require(response, "response on request side")
+                require(ev["Unmatched"] == (case == "gap"), "incorrect unmatched flag")
                 responses[side].append([ev["Method"], ev["Path"], ev["Status"], ev["Latency"] > 0])
+            for more in ev["More"] or []:
+                require(response and ev["Status"] >= 200, "unexpected extra result")
+                responses[side].append([more["operation"], more["resource"], more["status_code"], more.get("latency_ns", 0) > 0])
         for side in sides:
             key = case + "/" + side
             want = [["GET", "/one", 204, True], ["GET", "/two", 404, True]]
@@ -172,8 +176,15 @@ def execute(k, pod, role, count, dest=""):
                   file=sys.stderr)
         raise ValueError("peer or probe failed")
     lines = peer.stdout.splitlines()
+    observed = []
+    for line in logs.splitlines():
+        if line.startswith("ROW "):
+            _, i, value = line.split(" ", 2)
+            require(int(i) == len(observed), "reordered diagnostic log")
+            observed.append(json.loads(value))
+    require(len(observed) == parse_output(logs.splitlines(), "OBSERVED"), "truncated diagnostic log")
     return compare(parse_output(lines, "PEER"), lines[lines.index("PASS")+1:],
-                   parse_output(logs.splitlines(), "OBSERVED"), role, count)
+                   observed, role, count)
 
 
 def route(k, template, archive, phase, src, dst, service, count):

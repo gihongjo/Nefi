@@ -93,6 +93,13 @@ func (s *Service) processTraceEvent(event *nefiv1.TraceEvent) {
 	// Payload is a legacy wire field. Clear it before any enrichment or storage
 	// so a stale or third-party sender cannot re-enable server-side parsing.
 	event.Payload = nil
+	if event.UnmatchedHttp {
+		event.HttpMethod, event.HttpPath, event.LatencyNs = "", "", 0
+		event.AdditionalResults = nil
+	}
+	if len(event.AdditionalResults) != 0 {
+		event.AdditionalResults = cleanResults(event)
+	}
 	if event.SemanticResult == uint32(model.SemanticResultObserved) {
 		event.HttpMethod, event.HttpPath, event.HttpContentType, event.HttpStatus = "", "", "", 0
 		event.GrpcPath, event.GrpcStreamId, event.GrpcStatus = "", 0, -1
@@ -111,6 +118,37 @@ func (s *Service) processTraceEvent(event *nefiv1.TraceEvent) {
 		delete(event.SemanticAttributes, "status_code")
 	}
 	s.store.Add(event)
+}
+
+func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
+	if len(ev.AdditionalResults) > 63 {
+		return nil
+	}
+	http := ev.Protocol == uint32(model.ProtoHTTP) && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
+	redis := ev.Protocol == uint32(model.ProtoRedis) && ev.SemanticProtocol == model.SemanticProtocolRedis &&
+		model.IsCompletedSemanticResult(ev.SemanticResult)
+	if (!http && !redis) || ev.SemanticResult == uint32(model.SemanticResultObserved) {
+		return nil
+	}
+	for _, r := range ev.AdditionalResults {
+		if r == nil || r.Operation == "" || len(r.Operation) > 32 {
+			return nil
+		}
+		r.Operation = model.FilterSemanticFieldValue(r.Operation)
+		if http {
+			if r.StatusCode < 200 || r.StatusCode > 599 {
+				return nil
+			}
+			r.Resource, r.Status = model.FilterHTTPPath(r.Resource), ""
+		} else {
+			if r.StatusCode != 0 && r.StatusCode != 1 {
+				return nil
+			}
+			r.Resource = model.FilterSemanticFieldValue(r.Resource)
+			r.Status = model.FilterSemanticFieldValue(r.Status)
+		}
+	}
+	return ev.AdditionalResults
 }
 
 // enrichGRPCPeer uses a client-side request's remote server metadata to fill a

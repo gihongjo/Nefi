@@ -140,30 +140,32 @@ type grpcUprobeTargetResponse struct {
 var procPathPattern = regexp.MustCompile(`/proc/[0-9]+(?:/root)?(?:/[^\s,"']*)?`)
 
 type eventResponse struct {
-	TimestampNs     uint64  `json:"ts"`
-	PID             uint32  `json:"pid"`
-	FD              uint32  `json:"fd"`
-	MsgSize         uint32  `json:"msg_size"`
-	Direction       uint32  `json:"direction"`
-	Protocol        uint32  `json:"protocol"`
-	Comm            string  `json:"comm"`
-	Namespace       string  `json:"namespace,omitempty"`
-	PodName         string  `json:"pod_name,omitempty"`
-	NodeName        string  `json:"node_name,omitempty"`
-	HttpMethod      string  `json:"http_method,omitempty"`
-	HttpPath        string  `json:"http_path,omitempty"`
-	HttpStatus      int32   `json:"http_status,omitempty"`
-	HttpContentType string  `json:"http_content_type,omitempty"`
-	LatencyMs       float64 `json:"latency_ms,omitempty"`
-	RemotePod       string  `json:"remote_pod,omitempty"`
-	RemoteNs        string  `json:"remote_ns,omitempty"`
-	RemoteKind      string  `json:"remote_kind,omitempty"`
-	RemoteIp        uint32  `json:"remote_ip,omitempty"`
-	RemoteAddr      string  `json:"remote_addr,omitempty"`
-	RemotePort      uint32  `json:"remote_port,omitempty"`
-	GrpcPath        string  `json:"grpc_path,omitempty"`
-	GrpcStatus      *int32  `json:"grpc_status,omitempty"`
-	GrpcStreamId    uint32  `json:"grpc_stream_id,omitempty"`
+	AdditionalResults []*nefiv1.AdditionalResult `json:"additional_results,omitempty"`
+	UnmatchedHTTP     bool                       `json:"unmatched_http,omitempty"`
+	TimestampNs       uint64                     `json:"ts"`
+	PID               uint32                     `json:"pid"`
+	FD                uint32                     `json:"fd"`
+	MsgSize           uint32                     `json:"msg_size"`
+	Direction         uint32                     `json:"direction"`
+	Protocol          uint32                     `json:"protocol"`
+	Comm              string                     `json:"comm"`
+	Namespace         string                     `json:"namespace,omitempty"`
+	PodName           string                     `json:"pod_name,omitempty"`
+	NodeName          string                     `json:"node_name,omitempty"`
+	HttpMethod        string                     `json:"http_method,omitempty"`
+	HttpPath          string                     `json:"http_path,omitempty"`
+	HttpStatus        int32                      `json:"http_status,omitempty"`
+	HttpContentType   string                     `json:"http_content_type,omitempty"`
+	LatencyMs         float64                    `json:"latency_ms,omitempty"`
+	RemotePod         string                     `json:"remote_pod,omitempty"`
+	RemoteNs          string                     `json:"remote_ns,omitempty"`
+	RemoteKind        string                     `json:"remote_kind,omitempty"`
+	RemoteIp          uint32                     `json:"remote_ip,omitempty"`
+	RemoteAddr        string                     `json:"remote_addr,omitempty"`
+	RemotePort        uint32                     `json:"remote_port,omitempty"`
+	GrpcPath          string                     `json:"grpc_path,omitempty"`
+	GrpcStatus        *int32                     `json:"grpc_status,omitempty"`
+	GrpcStreamId      uint32                     `json:"grpc_stream_id,omitempty"`
 
 	SemanticProtocol   string            `json:"semantic_protocol,omitempty"`
 	SemanticOperation  string            `json:"semantic_operation,omitempty"`
@@ -438,6 +440,8 @@ func toEventList(events []*nefiv1.TraceEvent) []eventResponse {
 			HttpMethod:         ev.HttpMethod,
 			HttpPath:           model.FilterHTTPPath(ev.HttpPath),
 			HttpStatus:         ev.HttpStatus,
+			AdditionalResults:  ev.AdditionalResults,
+			UnmatchedHTTP:      ev.UnmatchedHttp,
 			HttpContentType:    ev.HttpContentType,
 			LatencyMs:          latencyMs,
 			GrpcPath:           grpcPath,
@@ -1059,7 +1063,7 @@ func (h *Handler) getEdgeLatency(c *gin.Context) {
 	}
 	for i := len(events) - 1; i >= 0; i-- {
 		ev := events[i]
-		if ev.SemanticResult == uint32(model.SemanticResultObserved) {
+		if ev.UnmatchedHttp || ev.SemanticResult == uint32(model.SemanticResultObserved) {
 			continue
 		}
 		localID, _ := aggregator.LocalEndpointIDWithResolver(ev, resolver)
@@ -1086,16 +1090,18 @@ func (h *Handler) getEdgeLatency(c *gin.Context) {
 			}
 		}
 		matchedEvents++
-		recordEdgeMethod(methods, ev)
-		// LatencyNs == 0이면 connTracker miss → 카운트만 하고 latency 샘플은 제외
-		if ev.LatencyNs > 0 {
+		aggregator.EachResult(ev, func(result *nefiv1.TraceEvent) {
+			recordEdgeMethod(methods, result)
+			if result.LatencyNs == 0 {
+				return
+			}
 			totalLatencySamples++
 			if len(latencies) < edgeLatencySampleLimit {
-				latencies = append(latencies, float64(ev.LatencyNs)/1e6)
+				latencies = append(latencies, float64(result.LatencyNs)/1e6)
 			} else {
 				samplesTruncated = true
 			}
-		}
+		})
 	}
 
 	sort.Float64s(latencies)
@@ -1238,7 +1244,7 @@ func edgeSemanticFields(ev *nefiv1.TraceEvent) (protocol, method, path string, s
 	}
 
 	switch {
-	case ev.HttpStatus != 0:
+	case ev.HttpStatus >= 200 && !ev.UnmatchedHttp:
 		return "http", ev.HttpMethod, model.FilterHTTPPath(ev.HttpPath), ev.HttpStatus, ev.HttpStatus >= 200 && ev.HttpStatus < 400, ev.HttpStatus >= 400, true
 	case model.IsValidGRPCStatus(ev.GrpcStatus) && ev.GrpcPath != "":
 		path := model.FilterGRPCPath(ev.GrpcPath)

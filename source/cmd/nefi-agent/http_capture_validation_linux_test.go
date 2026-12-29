@@ -210,6 +210,8 @@ type validationEvent struct {
 	Method, Path string
 	Status       int32
 	Latency      uint64
+	Unmatched    bool
+	More         []*nefiv1.AdditionalResult
 }
 
 // Run the real loader, HTTP enricher and event sender with a private ring
@@ -219,7 +221,7 @@ func TestValidationProbe(t *testing.T) {
 	if mode == "" {
 		t.Skip()
 	}
-	loader, err := agentebpf.NewDiagnosticLoader(0, agentebpf.CaptureOptions{})
+	loader, err := agentebpf.NewDiagnosticLoader(0, agentebpf.CaptureOptions{TrackTCP: true})
 	requireOK(t, err)
 	defer loader.Close()
 	requireOK(t, loader.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP}))
@@ -253,12 +255,17 @@ func TestValidationProbe(t *testing.T) {
 	var sent []int
 	var bytesByDir [2]uint64
 	var nextCount int
+	var rec agentebpf.EventRecord
 	for {
-		e, err := loader.Read()
+		err := loader.ReadInto(&rec)
+		e := &rec.Event
 		if errors.Is(err, ringbuf.ErrFlushed) {
 			break
 		}
 		requireOK(t, err)
+		if !rec.TCP.Present || rec.TCP.Cookie == 0 || rec.TCP.Bytes != e.MsgSize {
+			t.Fatal("missing TCP binding")
+		}
 		if e.PID != pid || e.Protocol != model.ProtoHTTP || e.Direction > 1 || len(e.Payload()) != int(e.MsgSize) {
 			t.Fatal("unexpected pid, protocol or truncation")
 		}
@@ -274,7 +281,7 @@ func TestValidationProbe(t *testing.T) {
 			nextCount++
 		}
 		if !v.Omitted {
-			md := parser.enrich(e, "fixture")
+			md := parser.enrichCapture(e, "fixture", rec.TCP)
 			if !shouldSendTraceEvent(e.Protocol, md) {
 				t.Fatal("HTTP unexpectedly filtered")
 			}
@@ -289,7 +296,7 @@ func TestValidationProbe(t *testing.T) {
 		t.Fatal("ring accounting mismatch")
 	}
 	for dir, v := range stats.IO[model.ProtoHTTP] {
-		if v.Bytes != bytesByDir[dir] {
+		if v.Bytes != bytesByDir[dir] || stats.Traffic[dir].Bytes != v.Bytes || stats.Traffic[dir].Calls != v.Submitted {
 			t.Fatal("byte accounting mismatch")
 		}
 	}
@@ -317,11 +324,16 @@ func TestValidationProbe(t *testing.T) {
 				t.Fatal("receipt mismatch")
 			}
 			v.Method, v.Path, v.Status, v.Latency = ev.HttpMethod, ev.HttpPath, ev.HttpStatus, ev.LatencyNs
+			v.More, v.Unmatched = ev.AdditionalResults, ev.UnmatchedHttp
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("receiver timeout")
 	}
-	b, err = json.Marshal(rows)
-	requireOK(t, err)
-	fmt.Printf("OBSERVED %s\n", b)
+	// Keep diagnostic log lines below the container runtime's split limit.
+	for i := range rows {
+		b, err = json.Marshal(&rows[i])
+		requireOK(t, err)
+		fmt.Printf("ROW %d %s\n", i, b)
+	}
+	fmt.Printf("OBSERVED %d\n", len(rows))
 }

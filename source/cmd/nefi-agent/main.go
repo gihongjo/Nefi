@@ -117,6 +117,7 @@ type agentConfig struct {
 	logEvents                    bool
 	logPayload                   bool
 	httpBody                     bool
+	trackTCP                     bool
 	httpBodyRingMiB              int
 	allowedPIDRefreshInterval    time.Duration
 	grpcUprobeScanInterval       time.Duration
@@ -154,6 +155,7 @@ func parseConfig() agentConfig {
 	flag.BoolVar(&cfg.logEvents, "log-events", false, "print captured event summaries to agent stdout")
 	flag.BoolVar(&cfg.logPayload, "log-payload", false, "print captured payload to agent stdout; requires NEFI_UNSAFE_ALLOW_LOG_PAYLOAD=1")
 	flag.BoolVar(&cfg.httpBody, "http-body", false, "capture large HTTP/1 continuations in a separate local ring (no export)")
+	flag.BoolVar(&cfg.trackTCP, "track-tcp", false, "require verified TCP byte positions for HTTP/1 and Redis correlation")
 	flag.IntVar(&cfg.httpBodyRingMiB, "http-body-ring-mib", 8, "optional HTTP body ring size in MiB (1, 2, 4, 8, 16, 32)")
 	flag.DurationVar(&cfg.allowedPIDRefreshInterval, "allowed-pid-refresh-interval", defaultAllowedPIDRefreshInterval, "interval for reconciling the BPF allowed PID/cgroup allowlist")
 	flag.DurationVar(&cfg.grpcUprobeScanInterval, "grpc-uprobe-scan-interval", defaultGRPCUprobeScanInterval, "interval for scanning opt-in processes for Go gRPC uprobes")
@@ -200,7 +202,7 @@ func validateAgentConfig(cfg agentConfig) error {
 }
 
 func (cfg agentConfig) captureOptions() agentebpf.CaptureOptions {
-	opts := agentebpf.CaptureOptions{ForceInline: cfg.logPayload}
+	opts := agentebpf.CaptureOptions{ForceInline: cfg.logPayload, TrackTCP: cfg.trackTCP}
 	if cfg.httpBody {
 		opts.BodyRingMiB = cfg.httpBodyRingMiB
 	}
@@ -632,7 +634,7 @@ func readEvents(cfg agentConfig, loader *agentebpf.Loader, sender *agentgrpc.Sen
 
 		// nefi-server로 전송
 		if sender != nil {
-			semanticMetadata := semanticParser.enrich(event, podName)
+			semanticMetadata := semanticParser.enrichCapture(event, podName, record.TCP)
 			if !shouldSendTraceEvent(event.Protocol, semanticMetadata) {
 				recordFilteredSemanticCandidate(filteredSemanticCandidates, event)
 				metrics.IncEventsFiltered()

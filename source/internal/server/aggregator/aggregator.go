@@ -453,6 +453,10 @@ func (a *Aggregator) consume() {
 // record keeps confirmed results and observations separate; pending requests
 // remain excluded from both counters.
 func (a *Aggregator) record(ev *nefiv1.TraceEvent) {
+	EachResult(ev, a.recordResult)
+}
+
+func (a *Aggregator) recordResult(ev *nefiv1.TraceEvent) {
 	protocol, method, path, isSuccess, isError, ok := semanticRecordFields(ev)
 	if !ok {
 		return
@@ -524,7 +528,7 @@ func semanticRecordFields(ev *nefiv1.TraceEvent) (protocol, method, path string,
 	}
 
 	switch {
-	case ev.HttpStatus != 0:
+	case ev.HttpStatus >= 200 && !ev.UnmatchedHttp:
 		return model.SemanticProtocolHTTP, ev.HttpMethod, model.FilterHTTPPath(ev.HttpPath), ev.HttpStatus >= 200 && ev.HttpStatus < 400, ev.HttpStatus >= 400, true
 	case model.IsValidGRPCStatus(ev.GrpcStatus) && ev.GrpcPath != "":
 		path := model.FilterGRPCPath(ev.GrpcPath)

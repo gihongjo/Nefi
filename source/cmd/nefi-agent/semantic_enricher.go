@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentgrpc "github.com/gihongjo/nefi/internal/agent/grpc"
+	"github.com/gihongjo/nefi/internal/agent/stream"
 	"github.com/gihongjo/nefi/internal/model"
 	"github.com/gihongjo/nefi/internal/semantic/amqpparse"
 	"github.com/gihongjo/nefi/internal/semantic/cqlparse"
@@ -277,6 +278,7 @@ type semanticHpackKey struct {
 }
 
 type semanticEnricher struct {
+	streams       stream.Tracker
 	httpCache     map[semanticConnKey]semanticHTTPEntry
 	grpcCache     map[semanticGRPCKey]semanticGRPCEntry
 	dnsCache      map[semanticDNSKey]semanticDNSEntry

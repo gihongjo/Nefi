@@ -47,6 +47,8 @@ type Options struct {
 // EventMetadata contains application-level metadata derived agent-side from
 // captured payloads. It lets the agent avoid forwarding raw payload bytes.
 type EventMetadata struct {
+	Additional      []*nefiv1.AdditionalResult
+	UnmatchedHTTP   bool
 	HTTPMethod      string
 	HTTPPath        string
 	HTTPStatus      int32
@@ -104,31 +106,33 @@ func (s *Sender) SendWithMetadata(ev *model.DataEvent, namespace, podName, remot
 	}
 	remoteIP, remoteAddr := ev.RemoteAddressFields()
 	proto := &nefiv1.TraceEvent{
-		TimestampNs:     ev.TimestampNs,
-		Pid:             ev.PID,
-		Fd:              ev.FD,
-		MsgSize:         ev.MsgSize,
-		Direction:       uint32(ev.Direction),
-		Protocol:        uint32(ev.Protocol),
-		MsgType:         uint32(ev.MsgType),
-		Comm:            ev.CommString(),
-		Namespace:       namespace,
-		PodName:         podName,
-		NodeName:        s.nodeName,
-		RemoteIp:        remoteIP,
-		RemoteAddr:      remoteAddr,
-		RemotePort:      uint32(ev.RemotePort),
-		RemoteNs:        remoteNs,
-		RemotePod:       remotePod,
-		RemoteKind:      remoteKind,
-		HttpMethod:      metadata.HTTPMethod,
-		HttpPath:        model.FilterHTTPPath(metadata.HTTPPath),
-		HttpStatus:      metadata.HTTPStatus,
-		HttpContentType: metadata.HTTPContentType,
-		GrpcPath:        model.FilterGRPCPath(metadata.GRPCPath),
-		GrpcStatus:      metadata.GRPCStatus,
-		GrpcStreamId:    metadata.GRPCStreamID,
-		LatencyNs:       metadata.LatencyNs,
+		AdditionalResults: metadata.Additional,
+		UnmatchedHttp:     metadata.UnmatchedHTTP,
+		TimestampNs:       ev.TimestampNs,
+		Pid:               ev.PID,
+		Fd:                ev.FD,
+		MsgSize:           ev.MsgSize,
+		Direction:         uint32(ev.Direction),
+		Protocol:          uint32(ev.Protocol),
+		MsgType:           uint32(ev.MsgType),
+		Comm:              ev.CommString(),
+		Namespace:         namespace,
+		PodName:           podName,
+		NodeName:          s.nodeName,
+		RemoteIp:          remoteIP,
+		RemoteAddr:        remoteAddr,
+		RemotePort:        uint32(ev.RemotePort),
+		RemoteNs:          remoteNs,
+		RemotePod:         remotePod,
+		RemoteKind:        remoteKind,
+		HttpMethod:        metadata.HTTPMethod,
+		HttpPath:          model.FilterHTTPPath(metadata.HTTPPath),
+		HttpStatus:        metadata.HTTPStatus,
+		HttpContentType:   metadata.HTTPContentType,
+		GrpcPath:          model.FilterGRPCPath(metadata.GRPCPath),
+		GrpcStatus:        metadata.GRPCStatus,
+		GrpcStreamId:      metadata.GRPCStreamID,
+		LatencyNs:         metadata.LatencyNs,
 
 		SemanticProtocol:   metadata.SemanticProtocol,
 		SemanticOperation:  model.FilterSemanticFieldValue(metadata.SemanticOperation),
