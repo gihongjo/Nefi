@@ -86,6 +86,7 @@ type lossReport struct {
 	HeapAllocBytes, PeakRSSKiB, MemoryCurrentBytes                         uint64
 	Procs                                                                  int
 	DNSRead, DNSFailed                                                     uint64
+	Completed, Suppressed                                                  uint64
 	SchedSamples, SchedOver1MS, PressureReads, GapPeakBytes                uint64
 	BackloggedGap, Decode                                                  latency
 	Wait, Policy, Proc, Semantic, Enqueue                                  latency
@@ -125,7 +126,7 @@ func TestLossDiagnostic(t *testing.T) {
 		ringMiB, err = strconv.Atoi(value)
 		requireOK(t, err)
 	}
-	opts := agentebpf.CaptureOptions{}
+	opts := agentebpf.CaptureOptions{TrackTCP: os.Getenv("NEFI_LOSS_TCP") == "1"}
 	switch os.Getenv("NEFI_LOSS_BODY_MODE") {
 	case "inline":
 		opts.ForceInline = true
@@ -335,6 +336,7 @@ readLoop:
 			t.Fatal("body fixture reordered")
 		}
 		previousNS = e.TimestampNs
+		response := c.Transactions && e.Msg[0] == 'H'
 		if c.Body && e.Capture != model.CaptureInline {
 			continuations++
 			if e.PID != pid || len(e.Payload()) != 0 ||
@@ -347,7 +349,11 @@ readLoop:
 				r.DNSRead++
 				id = 10000000 + uint64(binary.BigEndian.Uint16(e.Payload()))
 			} else {
-				for _, digit := range e.Msg[5:13] {
+				off := 5
+				if response {
+					off = 13
+				}
+				for _, digit := range e.Msg[off : off+8] {
 					if digit < '0' || digit > '9' {
 						if c.Boundary && c.Stage == "decode" {
 							r.InvalidSequence++
@@ -362,6 +368,9 @@ readLoop:
 				t.Fatal("incorrect protocol at sequence position")
 			}
 			seq := (id-10000000)*2 + uint64(e.Direction) + 1
+			if c.Transactions && response != (id%2 == 1) {
+				t.Fatal("transaction direction mismatch")
+			}
 			if seq == 0 || seq > uint64(c.Events) {
 				t.Fatal("sequence outside test range")
 			}
@@ -413,8 +422,18 @@ readLoop:
 		if !c.Light {
 			tick = time.Now()
 		}
-		md := parser.enrich(e, pod.PodName)
-		if dns {
+		md := parser.enrichCapture(e, pod.PodName, record.TCP)
+		if c.Transactions {
+			if response && md.HTTPStatus == 204 && md.HTTPMethod == "GET" && md.LatencyNs > 0 {
+				want := strconv.Itoa(int((last[0]-1)/4)*2 + 10000000)
+				if md.HTTPPath != "/"+want {
+					t.Fatal("transaction paired with wrong request")
+				}
+				r.Completed++
+			} else if response {
+				r.Suppressed++
+			}
+		} else if dns {
 			if md.SemanticOperation != "A" || md.SemanticResource != "fixture.test" {
 				t.Fatal("DNS metadata mismatch")
 			}

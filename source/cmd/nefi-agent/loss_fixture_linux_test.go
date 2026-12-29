@@ -37,6 +37,7 @@ type lossCase struct {
 	Body                               bool
 	Mixed                              bool
 	DNS                                bool
+	Transactions                       bool
 }
 
 // Replace every tenth HTTP pair with a loopback UDP query. Its transaction
@@ -194,6 +195,15 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 	}
 	copy(buf, "GET /00000000 HTTP/1.1\r\nHost: fixture\r\nX: ")
 	copy(buf[len(buf)-4:], "\r\n\r\n")
+	var reply []byte
+	if c.Transactions {
+		if c.Events%4 != 0 || c.Size < 64 || c.Body || c.Mixed || c.DNS || c.Children > 0 || c.Reconnect {
+			t.Fatal("invalid transaction case")
+		}
+		reply = make([]byte, len(buf))
+		copy(reply, buf)
+		copy(reply, "HTTP/1.1 204 00000000\r\nX: ")
+	}
 	if c.Mixed {
 		if c.Size != 4096 || c.Body {
 			t.Fatal("invalid mixed fixture")
@@ -254,15 +264,19 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 				copy(buf, "body:")
 			}
 		}
-		n := strconv.AppendInt(buf[5:5], int64(10000000+offset+i), 10)
+		from, to, data, seq := tx, rx, buf, 5
+		if c.Transactions && i%2 != 0 {
+			from, to, data, seq = rx, tx, reply, 13
+		}
+		n := strconv.AppendInt(data[seq:seq], int64(10000000+offset+i), 10)
 		if len(n) != 8 {
 			t.Fatal("sequence out of range")
 		}
-		if n, err := tx.Write(buf); err != nil || n != len(buf) {
+		if n, err := from.Write(data); err != nil || n != len(buf) {
 			t.Fatalf("short write n=%d err=%v", n, err)
 		}
 		// A split read would invalidate the two-syscall denominator.
-		if n, err := rx.Read(dst); err != nil || n != len(buf) {
+		if n, err := to.Read(dst); err != nil || n != len(buf) {
 			t.Fatalf("short read n=%d err=%v", n, err)
 		}
 	}

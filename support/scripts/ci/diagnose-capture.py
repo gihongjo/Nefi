@@ -4,6 +4,8 @@ import argparse
 import gzip
 import json
 import os
+import runpy
+import shutil
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -27,6 +29,10 @@ def profiles(name, seconds):
         return [case(n*seconds, seconds*1000, Light=True) for n in (10000, 20000, 30000, 50000)]
     if name == "steady":
         return [case(20000*seconds, seconds*1000, Light=True)]
+    if name == "transactions":
+        return [case(20000*seconds, seconds*1000, Light=True, Transactions=True)]
+    if name == "long-transactions":
+        return [case(5000, size=4096, Light=True, Transactions=True)]
     if name == "large":
         return [case(n, ms, size=4096, Light=True) for n, ms in
                 ((2000, 10), (2000, 25), (5000, 100), (20000, 1000))]
@@ -109,6 +115,7 @@ def run(args, cases):
                  resources={"requests": {"cpu": "50m", "memory": "64Mi"},
                             "limits": {"cpu": f"{args.cpu}m", "memory": "256Mi"}},
                   env=[{"name": "NEFI_LOSS_ROLE", "value": "agent"},
+                       {"name": "NEFI_LOSS_TCP", "value": "1" if getattr(args, "tcp", False) else "0"},
                        {"name": "NEFI_LOSS_RING_MIB", "value": str(args.ring_mib)},
                        {"name": "NEFI_LOSS_BODY_MODE", "value": args.body_mode},
                       {"name": "NEFI_LOSS_CASES", "value": json.dumps(cases, separators=(",", ":"))}],
@@ -150,20 +157,60 @@ def run(args, cases):
         sp.run(k + ["delete", name, "--ignore-not-found", "--wait=false"], check=True, stdout=sys.stderr)
 
 
+def compare_tcp(args):
+    # Use identical load generators and checks. Only adapt the two APIs
+    # introduced after the baseline, never replace its production code.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        baseline = "cc9fb7315e2baf86d665f311b580e6e051b75288"
+        sp.run(["git", "archive", "-o", tmp / "source.tar", baseline, "source", "go.work"],
+               cwd=ROOT, check=True)
+        sp.run(["tar", "-xf", tmp / "source.tar", "-C", tmp], check=True)
+        for file in ("loss_diagnostic_linux_test.go", "loss_fixture_linux_test.go"):
+            path = Path("source/cmd/nefi-agent") / file
+            src = (ROOT / path).read_text()
+            src = src.replace('TrackTCP: os.Getenv("NEFI_LOSS_TCP") == "1"', "")
+            src = src.replace("parser.enrichCapture(e, pod.PodName, record.TCP)", "parser.enrich(e, pod.PodName)")
+            (tmp / path).write_text(src)
+        script = tmp / "support/scripts/ci/diagnose-capture.py"
+        script.parent.mkdir(parents=True)
+        shutil.copy(__file__, script)
+        base = runpy.run_path(str(script))["run"]
+        order = ("base", "legacy", "tcp", "tcp", "legacy", "base")
+        if args.reverse:
+            order = ("tcp", "legacy", "base", "base", "legacy", "tcp")
+        cases = profiles("transactions", args.seconds) * 5 + profiles("long-transactions", 1) * 10
+        for index, mode in enumerate(order):
+            args.tcp = mode == "tcp"
+            args.profile = mode + str(index)
+            (base if mode == "base" else run)(args, cases)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
     parser.add_argument("--node", required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tcp", action="store_true", help="enable TCP tracking for transaction profiles")
+    mode.add_argument("--compare-tcp", action="store_true", help="compare cc9fb73, checkout OFF and ON")
+    parser.add_argument("--reverse", action="store_true", help="start with TCP instead of baseline")
     parser.add_argument("--cpu", type=int, choices=(0, 250, 500, 750, 1000), default=500, help="diagnostic CPU limit in millicores (0: omit limit)")
     parser.add_argument("--procs", type=int, choices=(1, 2), help="override diagnostic GOMAXPROCS")
     parser.add_argument("--ring-mib", type=int, choices=(4, 8), default=0, help="override only the diagnostic ring")
     parser.add_argument("--body-mode", choices=("inline", "off", "on"), default="off")
     parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "large", "large-pause", "body", "mixed", "header-cpu", "split", "pause", "burst",
-                                              "stages", "long-stages", "long-burst", "long-dns", "long-paced", "long-dns-paced",
+                                               "stages", "long-stages", "long-burst", "long-dns", "long-paced", "long-dns-paced", "transactions", "long-transactions",
                                               "workload", "cpu", "boundary", "children"), default="smoke")
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=60)
     parser.add_argument("--repeat", type=int, choices=range(1, 21), default=1)
     args = parser.parse_args()
+    if args.compare_tcp:
+        if args.profile != "transactions" or args.repeat != 1 or args.seconds > 5:
+            parser.error("--compare-tcp requires --profile transactions --seconds 1..5 and no --repeat")
+        compare_tcp(args)
+        sys.exit(0)
+    if args.tcp and args.profile not in ("transactions", "long-transactions"):
+        parser.error("--tcp requires a bidirectional transaction profile")
     if args.repeat > 5 and not args.profile.startswith("long-"):
         parser.error("more than five repeats are only supported for long-* burst profiles")
     run(args, profiles(args.profile, args.seconds) * args.repeat)
