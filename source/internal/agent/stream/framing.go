@@ -10,6 +10,7 @@ type half struct {
 	left     uint64
 	stage    uint8
 	reply    Message
+	resp     respState
 }
 
 // For a split delimiter, inspect at most len(delim)-1 old bytes rather

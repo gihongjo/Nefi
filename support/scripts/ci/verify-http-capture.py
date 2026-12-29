@@ -15,6 +15,14 @@ import uuid
 oracle = runpy.run_path(str(Path(__file__).with_name("verify-http-oracle.py")))
 require = oracle["require"]
 CASES = oracle["CASES"]
+GET = ["GET", "key:len<=8", 0, "BULK", True]
+ERROR = ["GET", "key:len<=8", 1, "ERR", True]
+RESP = {
+    "split": ([22, 11], [GET]),
+    "merged": ([58, 34], [GET, ["PING", "(no-key)", 0, "PONG", True], ERROR]),
+    "array": ([36, 29], [["PING", "(no-key)", 0, "ARRAY", True], ERROR]),
+    "incomplete": ([22, 9], []),
+}
 
 
 def parse_output(lines, key):
@@ -26,6 +34,8 @@ def parse_output(lines, key):
 def compare(peer, trace, observed, role, rounds):
     """Anchor observations by the generating syscall's interval, never by parsed path."""
     cases = CASES + (["abort", "reuse", "abort", "gap"] if role == "edge" else [])
+    if role == "redis":
+        cases = list(RESP)
     require([r["Name"] for r in peer] == cases * rounds, "unexpected oracle cases")
     sides = {"server": "S", "client": "C"}.get(role, "CS")
     expected, ids = [], set()
@@ -81,6 +91,16 @@ def compare(peer, trace, observed, role, rounds):
             if ev["Omitted"]:
                 dropped[side] += 1
                 continue
+            if role == "redis":
+                if ev["RedisStatus"]:
+                    require(response, "RESP reply on request side")
+                    responses[side].append([ev["Method"], ev["Path"], ev["Status"], ev["RedisStatus"], ev["Latency"] > 0])
+                else:
+                    require(not ev["Latency"] and not ev["More"], "premature RESP result")
+                for more in ev["More"] or []:
+                    responses[side].append([more["operation"], more["resource"], more.get("status_code", 0),
+                                            more["status"], more.get("latency_ns", 0) > 0])
+                continue
             if ev["Latency"] and ev["Status"] < 200:
                 premature[side] += 1
             if ev["Status"] >= 200:
@@ -94,7 +114,9 @@ def compare(peer, trace, observed, role, rounds):
             key = case + "/" + side
             want = [["GET", "/one", 204, True], ["GET", "/two", 404, True]]
             lengths = [82, 154 if case == "early-hints" else 108]
-            if case == "abort":
+            if role == "redis":
+                lengths, want = RESP[case]
+            elif case == "abort":
                 want, lengths = [], [41, 0]
             elif case in ("reuse", "gap"):
                 lengths = [41, 27]
@@ -191,7 +213,7 @@ def route(k, template, archive, phase, src, dst, service, count):
     label = uuid.uuid4().hex
     with ExitStack() as stack:
         if phase != 3:
-            role = "local" if phase == 2 else "edge"
+            role = {2: "local", 4: "edge", 7: "redis"}[phase]
             pod = start(stack, k, template, src, role, label, archive)
             return {role: execute(k, pod, role, count)}
         server = start(stack, k, template, dst, "server", label, archive)
@@ -216,7 +238,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
     parser.add_argument("--nodes", nargs=2, required=True)
-    parser.add_argument("--phase", type=int, required=True, choices=(2, 3, 4))
+    parser.add_argument("--phase", type=int, required=True, choices=(2, 3, 4, 7))
     parser.add_argument("--count", type=int, choices=range(5, 21), default=5)
     args = parser.parse_args()
     k = ["kubectl", "--context", args.context, "-n", "nefi"]

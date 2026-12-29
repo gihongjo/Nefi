@@ -288,10 +288,40 @@ func commandHasKey(command string) bool {
 }
 
 func keyShape(key []byte) string {
-	if len(key) == 0 {
+	return keyLengthShape(len(key))
+}
+
+func keyLengthShape(n int) string {
+	if n == 0 {
 		return "len=0"
 	}
-	return lengthBucket(len(key))
+	return lengthBucket(n)
+}
+
+// StreamRequest summarizes a complete array using only its command and
+// declared sizes. Mode-changing or unsolicited traffic cannot use FIFO.
+func StreamRequest(raw []byte, argc, firstArgBytes int) (Request, bool) {
+	if len(raw) == 0 || len(raw) > maxCommandLength || argc < 0 {
+		return Request{}, false
+	}
+	cmd := strings.ToUpper(string(raw))
+	if !isKnownCommand(cmd) {
+		return Request{}, false
+	}
+	r := Request{Command: cmd, Resource: "(no-key)"}
+	switch cmd {
+	case "HELLO", "CLIENT", "MONITOR", "SUBSCRIBE", "PSUBSCRIBE", "UNSUBSCRIBE":
+		return Request{}, false
+	case "DEL", "EXISTS", "MGET", "UNLINK", "TOUCH":
+		r.Resource, r.KeyCount = "keys:"+strconv.Itoa(argc), argc
+	case "EVAL", "EVALSHA":
+		r.Resource, r.Truncated = "keys:unknown", true
+	default:
+		if commandHasKey(cmd) {
+			r.Resource, r.KeyCount = "key:"+keyLengthShape(firstArgBytes), 1
+		}
+	}
+	return r, !commandHasKey(cmd) || argc > 0
 }
 
 func lengthBucket(n int) string {

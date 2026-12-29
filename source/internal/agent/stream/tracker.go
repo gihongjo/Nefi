@@ -71,7 +71,13 @@ func (t *Tracker) Feed(ev *model.DataEvent, p model.TCPProof) Result {
 	}
 	before := c.retained()
 	var result Result
-	ok := ev.Protocol == model.ProtoHTTP && c.http(ev, &result)
+	var ok bool
+	switch ev.Protocol {
+	case model.ProtoHTTP:
+		ok = c.http(ev, &result)
+	case model.ProtoRedis:
+		ok = c.redis(ev, &result)
+	}
 	t.retained += c.retained() - before
 	if !ok || t.retained > maxRetained {
 		if !ok {

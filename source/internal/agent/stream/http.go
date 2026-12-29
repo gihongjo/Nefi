@@ -34,7 +34,7 @@ func (c *connection) head(h *half, b []byte, requestSide bool, out *Result) bool
 		return false
 	}
 	if requestSide {
-		if !c.push(request{f.Method, f.Path, h.start}) {
+		if !c.push(request{operation: f.Method, resource: f.Path, start: h.start}) {
 			return false
 		}
 		if out.First.Operation == "" {

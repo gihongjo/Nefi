@@ -5,22 +5,36 @@ import (
 	agentgrpc "github.com/gihongjo/nefi/internal/agent/grpc"
 	"github.com/gihongjo/nefi/internal/agent/stream"
 	"github.com/gihongjo/nefi/internal/model"
+	"github.com/gihongjo/nefi/internal/semantic/redisparse"
 )
 
 // Never fall back to an FD cache for an unverified segment on a tracked
 // source. Uprobe and decoded gRPC records have no TCP envelope.
 func (e *semanticEnricher) enrichCapture(ev *model.DataEvent, pod string, p model.TCPProof) agentgrpc.EventMetadata {
-	if !p.Present || ev.Protocol != model.ProtoHTTP {
+	if !p.Present || (ev.Protocol != model.ProtoHTTP && ev.Protocol != model.ProtoRedis) {
 		return e.enrich(ev, pod)
 	}
-	return streamMetadata(e.streams.Feed(ev, p))
+	return streamMetadata(ev.Protocol, e.streams.Feed(ev, p))
 }
 
-func streamMetadata(results stream.Result) agentgrpc.EventMetadata {
+func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.EventMetadata {
 	m := results.First
 	md := agentgrpc.EventMetadata{
 		HTTPMethod: m.Operation, HTTPPath: m.Resource, HTTPContentType: m.ContentType,
 		HTTPStatus: m.Code, LatencyNs: m.Latency, UnmatchedHTTP: m.Code != 0 && !m.Complete,
+	}
+	if protocol == model.ProtoRedis {
+		if m.Operation == "" {
+			return agentgrpc.EventMetadata{}
+		}
+		if !m.Complete {
+			req := redisparse.Request{Command: m.Operation, Resource: m.Resource, KeyCount: m.KeyCount, Truncated: m.Truncated}
+			return agentgrpc.EventMetadata{SemanticProtocol: model.SemanticProtocolRedis, SemanticOperation: m.Operation,
+				SemanticResource: m.Resource, SemanticAttributes: redisRequestAttributes(&req), SemanticTruncated: m.Truncated}
+		}
+		entry := semanticRedisEntry{operation: m.Operation, resource: m.Resource, keyCount: m.KeyCount, truncated: m.Truncated}
+		md = redisResponseMetadata(entry, &redisparse.Response{Status: m.Status, Error: m.Code != 0}, 0)
+		md.LatencyNs = m.Latency
 	}
 	for _, v := range results.More {
 		md.Additional = append(md.Additional, &nefiv1.AdditionalResult{

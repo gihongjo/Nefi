@@ -160,6 +160,18 @@ func TestValidationPeer(t *testing.T) {
 		requireOK(t, os.WriteFile("/data/listening", nil, 0600))
 	}
 	cases := httpTruthCases()
+	if role == "redis" {
+		const get = "*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n"
+		const ping = "*1\r\n$4\r\nPING\r\n"
+		const bulk = "$5\r\na\r\nbc\r\n"
+		const failure = "-ERR synthetic\r\n"
+		cases = []httpTruthCase{
+			{"split", []httpTruthTurn{{[]string{get[:2], get[2:12], get[12:]}, []string{bulk[:4], bulk[4:9], bulk[9:]}}}, false},
+			{"merged", []httpTruthTurn{{[]string{get + ping + get}, []string{bulk + "+PONG\r\n" + failure}}}, false},
+			{"array", []httpTruthTurn{{[]string{ping, get}, []string{"*2\r\n:1\r\n", "$-1\r\n" + failure}}}, false},
+			{"incomplete", []httpTruthTurn{{[]string{get}, []string{bulk[:9]}}}, false},
+		}
+	}
 	if role == "edge" {
 		const old = "GET /old HTTP/1.1\r\nHost: fixture.test\r\n\r\n"
 		const next = "GET /new HTTP/1.1\r\nHost: fixture.test\r\n\r\n"
@@ -211,6 +223,7 @@ type validationEvent struct {
 	Status       int32
 	Latency      uint64
 	Unmatched    bool
+	RedisStatus  string
 	More         []*nefiv1.AdditionalResult
 }
 
@@ -224,7 +237,11 @@ func TestValidationProbe(t *testing.T) {
 	loader, err := agentebpf.NewDiagnosticLoader(0, agentebpf.CaptureOptions{TrackTCP: true})
 	requireOK(t, err)
 	defer loader.Close()
-	requireOK(t, loader.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP}))
+	proto := model.ProtoHTTP
+	if mode == "redis" {
+		proto = model.ProtoRedis
+	}
+	requireOK(t, loader.ReplaceEnabledProtocols([]model.Protocol{proto}))
 	validationWait(t, "/data/pid")
 	b, err := os.ReadFile("/data/pid")
 	requireOK(t, err)
@@ -266,7 +283,7 @@ func TestValidationProbe(t *testing.T) {
 		if !rec.TCP.Present || rec.TCP.Cookie == 0 || rec.TCP.Bytes != e.MsgSize {
 			t.Fatal("missing TCP binding")
 		}
-		if e.PID != pid || e.Protocol != model.ProtoHTTP || e.Direction > 1 || len(e.Payload()) != int(e.MsgSize) {
+		if e.PID != pid || e.Protocol != proto || e.Direction > 1 || len(e.Payload()) != int(e.MsgSize) {
 			t.Fatal("unexpected pid, protocol or truncation")
 		}
 		v := validationEvent{FD: e.FD, TS: e.TimestampNs, N: int(e.MsgSize), Sum: fmt.Sprintf("%x", sha256.Sum256(e.Payload()))}
@@ -295,7 +312,7 @@ func TestValidationProbe(t *testing.T) {
 	if stats.MainRingbufReserveFailed != 0 || stats.MainEventsSubmitted != uint64(len(rows)) {
 		t.Fatal("ring accounting mismatch")
 	}
-	for dir, v := range stats.IO[model.ProtoHTTP] {
+	for dir, v := range stats.IO[proto] {
 		if v.Bytes != bytesByDir[dir] || stats.Traffic[dir].Bytes != v.Bytes || stats.Traffic[dir].Calls != v.Submitted {
 			t.Fatal("byte accounting mismatch")
 		}
@@ -325,6 +342,12 @@ func TestValidationProbe(t *testing.T) {
 			}
 			v.Method, v.Path, v.Status, v.Latency = ev.HttpMethod, ev.HttpPath, ev.HttpStatus, ev.LatencyNs
 			v.More, v.Unmatched = ev.AdditionalResults, ev.UnmatchedHttp
+			if mode == "redis" && model.IsCompletedSemanticResult(ev.SemanticResult) {
+				if ev.SemanticProtocol != model.SemanticProtocolRedis || ev.SemanticStatusCode != int32(ev.SemanticResult)-1 {
+					t.Fatal("inconsistent RESP result")
+				}
+				v.Method, v.Path, v.Status, v.RedisStatus = ev.SemanticOperation, ev.SemanticResource, ev.SemanticStatusCode, ev.SemanticStatus
+			}
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("receiver timeout")

@@ -12,11 +12,15 @@ type Message struct {
 	Code                                     int32
 	Latency                                  uint64
 	Complete                                 bool
+	KeyCount                                 int
+	Truncated                                bool
 }
 
 type request struct {
 	operation, resource string
 	start               uint64
+	keyCount            int
+	truncated           bool
 }
 
 func (c *connection) push(r request) bool {
@@ -38,6 +42,7 @@ func (c *connection) finish(out *Result, msg Message, at uint64) bool {
 	c.pending[len(c.pending)-1] = request{}
 	c.pending = c.pending[:len(c.pending)-1]
 	msg.Operation, msg.Resource = r.operation, r.resource
+	msg.KeyCount, msg.Truncated = r.keyCount, r.truncated
 	msg.Latency, msg.Complete = at-r.start, true
 	if out.First.Complete {
 		out.More = append(out.More, msg)
