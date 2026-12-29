@@ -481,6 +481,9 @@ readLoop:
 	}
 	after, err := loader.BPFStats()
 	requireOK(t, err)
+	if after.ArgsFailures != before.ArgsFailures {
+		t.Fatalf("I/O argument registration failed: before=%+v after=%+v", before.ArgsFailures, after.ArgsFailures)
+	}
 	r.Submitted = after.MainEventsSubmitted - before.MainEventsSubmitted
 	r.Failed = after.MainRingbufReserveFailed - before.MainRingbufReserveFailed
 	for dir, v := range after.IO[model.ProtoHTTP] {

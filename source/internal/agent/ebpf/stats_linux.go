@@ -37,4 +37,7 @@ func (s *BPFStatsSnapshot) addCPU(cpu *nefiTraceEventStatsT) {
 	s.GRPCRingbufReserveFailed += cpu.Grpc.Failed
 	s.SSLEventsSubmitted += cpu.Ssl.Submitted
 	s.SSLRingbufReserveFailed += cpu.Ssl.Failed
+	s.ArgsFailures.Full += cpu.ArgsFull
+	s.ArgsFailures.NoMemory += cpu.ArgsNomem
+	s.ArgsFailures.Other += cpu.ArgsOther
 }

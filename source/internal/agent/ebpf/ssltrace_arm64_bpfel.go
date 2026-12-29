@@ -37,6 +37,9 @@ type sslTraceEventStatsT struct {
 		Submitted uint64
 		Failed    uint64
 	}
+	ArgsFull  uint64
+	ArgsNomem uint64
+	ArgsOther uint64
 }
 
 type sslTraceSslBufArgsT struct {

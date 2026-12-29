@@ -15,11 +15,13 @@ func TestSocketStatsSumAcrossCPUs(t *testing.T) {
 	b.Io[model.ProtoDNS][1].FailedBytes = 123
 	b.Io[model.ProtoRedis][0].Events.Submitted = 9
 	b.Ssl.Failed, a.Grpc.Submitted = 4, 5
+	a.ArgsFull, b.ArgsFull, b.ArgsNomem, a.ArgsOther = 2, 1, 5, 7
 	var s BPFStatsSnapshot
 	s.addCPU(&a)
 	s.addCPU(&b)
 	want := SocketIO{Submitted: 3, Failed: 1, Bytes: 1<<33 + 123, FailedBytes: 123}
-	if s.IO[model.ProtoDNS][1] != want || s.IO[model.ProtoDNS][0] != (SocketIO{}) ||
+	if s.ArgsFailures != (IOArgsFailures{Full: 3, NoMemory: 5, Other: 7}) ||
+		s.IO[model.ProtoDNS][1] != want || s.IO[model.ProtoDNS][0] != (SocketIO{}) ||
 		s.IO[model.ProtoRedis][0].Submitted != 9 || s.MainEventsSubmitted != 12 ||
 		s.MainRingbufReserveFailed != 1 || s.SSLRingbufReserveFailed != 4 || s.GRPCEventsSubmitted != 5 {
 		t.Fatalf("unexpected per-CPU rollup: %+v", s)

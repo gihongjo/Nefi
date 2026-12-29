@@ -8,8 +8,14 @@ type SocketIO struct {
 	Submitted, Failed, Bytes, FailedBytes uint64
 }
 
+// IOArgsFailures counts failed registrations, not completed socket I/O.
+type IOArgsFailures struct {
+	Full, NoMemory, Other uint64
+}
+
 type BPFStatsSnapshot struct {
 	IO                       [model.ProtoTLS + 1][2]SocketIO
+	ArgsFailures             IOArgsFailures
 	MainEventsSubmitted      uint64
 	MainRingbufReserveFailed uint64
 	GRPCEventsSubmitted      uint64

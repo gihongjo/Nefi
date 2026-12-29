@@ -5,6 +5,7 @@
 // Protocol detection ported from Pixie's protocol_inference.h.
 
 #include <linux/bpf.h>
+#include <linux/errno.h>
 #include <bpf/bpf_helpers.h>
 #include "include/nefi_kernel.h"
 
@@ -188,7 +189,7 @@ struct {
 } protocol_enable_mask SEC(".maps");
 
 // Allowlist capacity is a ceiling, not the typical number of targets.
-// Keep the per-I/O argument maps below preallocated.
+// Allocate entries only for targets currently on the list.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -212,9 +213,12 @@ struct {
 	__type(value, u8);
 } socket_fds SEC(".maps");
 
+// Only live syscalls need storage. Keep independent directional limits so
+// blocked reads cannot consume the space reserved for writes and vice versa.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 65536);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, u64); // pid_tgid
 	__type(value, struct args_t);
 } active_send_args SEC(".maps");
@@ -222,9 +226,29 @@ struct {
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 65536);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, u64);
 	__type(value, struct args_t);
 } active_recv_args SEC(".maps");
+
+static __always_inline void track_io_args(void *map, u64 id, struct args_t *args)
+{
+	long err = bpf_map_update_elem(map, &id, args, BPF_ANY);
+	if (!err)
+		return;
+
+	// A failed replacement must never let sys_exit use a stale user buffer.
+	bpf_map_delete_elem(map, &id);
+	struct event_stats_t *stats = cpu_stats();
+	if (!stats)
+		return;
+	if (err == -E2BIG)
+		stats->args_full++;
+	else if (err == -ENOMEM)
+		stats->args_nomem++;
+	else
+		stats->args_other++;
+}
 
 // Connection state map for stateful protocol detection.
 struct {
@@ -1302,7 +1326,7 @@ static __always_inline int enter_write(struct trace_event_raw_sys_enter *ctx)
 	struct args_t a = {};
 	a.buf = ctx->args[1];
 	a.fd  = (u32)fd;
-	bpf_map_update_elem(&active_send_args, &id, &a, BPF_ANY);
+	track_io_args(&active_send_args, id, &a);
 	return 0;
 }
 
@@ -1371,7 +1395,7 @@ int tp_sys_enter_read(struct trace_event_raw_sys_enter *ctx)
 	struct args_t a = {};
 	a.buf = ctx->args[1];
 	a.fd  = (u32)fd;
-	bpf_map_update_elem(&active_recv_args, &id, &a, BPF_ANY);
+	track_io_args(&active_recv_args, id, &a);
 	return 0;
 }
 
@@ -1413,7 +1437,7 @@ int tp_sys_enter_sendto(struct trace_event_raw_sys_enter *ctx)
 	struct args_t a = {};
 	a.buf = ctx->args[1];
 	a.fd  = (u32)fd;
-	bpf_map_update_elem(&active_send_args, &id, &a, BPF_ANY);
+	track_io_args(&active_send_args, id, &a);
 	return 0;
 }
 
@@ -1472,7 +1496,7 @@ int tp_sys_enter_sendmsg(struct trace_event_raw_sys_enter *ctx)
 	capture_iov_args(&a, iov_ptr, iov_count, (u32)fd);
 	if (!a.buf)
 		return 0;
-	bpf_map_update_elem(&active_send_args, &id, &a, BPF_ANY);
+	track_io_args(&active_send_args, id, &a);
 	return 0;
 }
 
@@ -1514,7 +1538,7 @@ int tp_sys_enter_recvfrom(struct trace_event_raw_sys_enter *ctx)
 	struct args_t a = {};
 	a.buf = ctx->args[1];
 	a.fd  = (u32)fd;
-	bpf_map_update_elem(&active_recv_args, &id, &a, BPF_ANY);
+	track_io_args(&active_recv_args, id, &a);
 	return 0;
 }
 
@@ -1581,7 +1605,7 @@ int tp_sys_enter_recvmsg(struct trace_event_raw_sys_enter *ctx)
 	capture_iov_args(&a, iov_ptr, iov_count, (u32)fd);
 	if (!a.buf)
 		return 0;
-	bpf_map_update_elem(&active_recv_args, &id, &a, BPF_ANY);
+	track_io_args(&active_recv_args, id, &a);
 	return 0;
 }
 
@@ -1629,7 +1653,7 @@ int tp_sys_enter_writev(struct trace_event_raw_sys_enter *ctx)
 	capture_iov_args(&a, ctx->args[1], ctx->args[2], (u32)fd);
 	if (!a.buf)
 		return 0;
-	bpf_map_update_elem(&active_send_args, &id, &a, BPF_ANY);
+	track_io_args(&active_send_args, id, &a);
 	return 0;
 }
 
@@ -1677,7 +1701,7 @@ int tp_sys_enter_readv(struct trace_event_raw_sys_enter *ctx)
 	capture_iov_args(&a, ctx->args[1], ctx->args[2], (u32)fd);
 	if (!a.buf)
 		return 0;
-	bpf_map_update_elem(&active_recv_args, &id, &a, BPF_ANY);
+	track_io_args(&active_recv_args, id, &a);
 	return 0;
 }
 

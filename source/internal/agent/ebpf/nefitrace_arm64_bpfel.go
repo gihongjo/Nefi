@@ -60,6 +60,9 @@ type nefiTraceEventStatsT struct {
 		Submitted uint64
 		Failed    uint64
 	}
+	ArgsFull  uint64
+	ArgsNomem uint64
+	ArgsOther uint64
 }
 
 // loadNefiTrace returns the embedded CollectionSpec for nefiTrace.

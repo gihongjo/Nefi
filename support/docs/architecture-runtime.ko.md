@@ -489,6 +489,7 @@ PID/cgroup 갱신 10초, gRPC scanner 5초, TCP scanner 30초, telemetry 10초�
 
 | 지점 | 정책 | 신호 |
 | --- | --- | --- |
+| syscall 인자 맵 | 등록 실패 시 같은 스레드의 해당 방향 인자를 지우고 종료 시 수집 생략 | Agent 로그 `[capture-args-loss]` |
 | BPF ring buffer | 4MiB. 출력 실패 시 event 생략 | `bpf_*_ringbuf_reserve_failed` |
 | HTTP body ring | 기본 OFF, ON 시 기본 8MiB. 기본 이벤트 제출 후 본문만 별도 예약 | `http_body_submitted`, `http_body_read`, `http_body_dropped` (정상 생략은 `http_body_omitted`) |
 | sender queue | 기본 512개 + 필요 시 최대 4MiB 직렬화 버퍼. 한도 초과 시 새 메시지 drop | `events_dropped`, hint/telemetry drop |
@@ -511,7 +512,14 @@ PID/cgroup 허용 목록은 최대 항목 수를 유지하되 항목별 메모�
 캐시가 있을 때만 2초마다 만료 항목을 정리하므로 종료된 PID도 다시 조회할 필요 없이 제거된다.
 TCP 테이블은 연결 상태가 `ESTABLISHED`인 행만 inode까지 파싱하고 IP를 바이너리로 검증한다.
 1,024행(연결 512개) 기준 비교: `go test -run '^$' -bench BenchmarkProcTCPTable -benchmem ./source/internal/agent/ebpf`.
-I/O마다 갱신되는 인자 map은 선할당을 유지한다. 소비자는 가변 길이 packed 레코드와
+진행 중인 I/O 인자는 송신·수신별로 최대 65,536개까지 동적 할당한다.
+한 방향이 가득 차도 다른 방향의 슬롯은 유지된다. 두 맵의 합산 메모리는
+[Linux 6.8 실측](connection-inflight-maps.ko.md)에서 비어 있을 때 약 2MiB, 가득 차면 약 13MiB다.
+등록 실패 누계가 바뀌면 기존 telemetry 주기에 `[capture-args-loss]`를 한 번 기록한다.
+`full_total`은 슬롯 소진, `no_memory_total`은 메모리 할당 실패, `other_total`은 나머지 오류다.
+진입 시점에는 실제 I/O 성공 여부와 바이트 수를 알 수 없어 링 실패나 `socket_io`에 더하지 않는다.
+
+소비자는 가변 길이 packed 레코드와
 디코딩된 이벤트를 재사용한다. 다음 읽기 이후에도 보관하는 데이터는 복사해야 한다.
 디코더 비교: `go test -bench BenchmarkEventDecode -benchmem ./source/internal/agent/ebpf`.
 

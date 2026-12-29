@@ -18,8 +18,18 @@ import (
 // retaining the full telemetry message, or starting a separate sampler.
 type lossMonitor struct {
 	previous lossSample
+	args     agentebpf.IOArgsFailures
 	cpuPath  string
 	io       [model.ProtoTLS + 1][2]struct{ failed, bytes uint64 }
+}
+
+func (m *lossMonitor) sampleArgs(now agentebpf.IOArgsFailures) {
+	if now == m.args {
+		return
+	}
+	m.args = now
+	log.Printf("[capture-args-loss] full_total=%d no_memory_total=%d other_total=%d",
+		now.Full, now.NoMemory, now.Other)
 }
 
 type lossSample struct {

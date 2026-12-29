@@ -83,7 +83,9 @@ def main():
     parser.add_argument("--context", required=True)
     parser.add_argument("--node", required=True)
     parser.add_argument("--reverse", action="store_true", help="BAAB instead of ABBA")
-    parser.add_argument("--allocation-only", action="store_true", help="B keeps both original 24-byte argument maps")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--allocation-only", action="store_true", help="B keeps both original 24-byte argument maps")
+    mode.add_argument("--checkout", action="store_true", help="compare embedded baseline objects with this checkout")
     args = parser.parse_args()
     info = json.loads(sp.check_output(["kubectl", "--context", args.context, "get", "node", args.node, "-o", "json"]))
     host = info["status"]["nodeInfo"]
@@ -94,16 +96,28 @@ def main():
         tmp = Path(tmp)
         sp.run(["git", "archive", "-o", tmp / "source.tar", BASE, "source", "go.work",
                 "support/scripts/ci/diagnose-capture.py"], cwd=ROOT, check=True)
-        b = "dynamic" if args.allocation_only else "trial"
-        tools = {variant: prepare(tmp, variant) for variant in ("base", b)}
+        if args.checkout:
+            b = "final"
+            script = "support/scripts/ci/diagnose-capture.py"
+            sp.run(["tar", "-xf", tmp / "source.tar", "-C", tmp], check=True)
+            tools = {"base": runpy.run_path(str(tmp / script)), b: runpy.run_path(str(ROOT / script))}
+        else:
+            b = "dynamic" if args.allocation_only else "trial"
+            tools = {variant: prepare(tmp, variant) for variant in ("base", b)}
         a, b = (b, "base") if args.reverse else ("base", b)
         for index, variant in enumerate((a, b, b, a)):
             tool = tools[variant]
             profiles = tool["profiles"]
-            cases = profiles("steady", 2)*5 + profiles("children", 1)[:1]*5 + profiles("long-burst", 1)[1:]*10
+            cases = profiles("steady", 2) * (10 if args.checkout else 5) + profiles("children", 1)[:1] * 5
+            if args.checkout:
+                cases += profiles("long-paced", 1) * 5
+            cases += profiles("long-burst", 1)[1:] * 10
             options = SimpleNamespace(context=args.context, node=args.node, cpu=500, procs=None,
                                       body_mode="off", ring_mib=0, profile=variant+str(index))
             tool["run"](options, cases)
+            if args.checkout:
+                # The loader sets the protocol mask once per Pod from its first case.
+                tool["run"](options, profiles("long-dns-paced", 1) * 5)
 
 
 if __name__ == "__main__":

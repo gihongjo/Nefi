@@ -750,8 +750,9 @@ func runTelemetry(sender *agentgrpc.Sender, counters *agentmetrics.Counters, res
 
 	var losses lossMonitor
 	send := func() {
-		status := buildAgentTelemetry(counters, resolver, loader, grpcLoader)
+		status, argsFailures := buildAgentTelemetry(counters, resolver, loader, grpcLoader)
 		if status.BpfStatsLastError == "" && loader != nil {
+			losses.sampleArgs(argsFailures)
 			losses.sample(status, loader.TakeRingPeak())
 		}
 		status.UnavailableCaptureGroups = unavailable
@@ -766,7 +767,7 @@ func runTelemetry(sender *agentgrpc.Sender, counters *agentmetrics.Counters, res
 	}
 }
 
-func buildAgentTelemetry(counters *agentmetrics.Counters, resolver *agentk8s.Resolver, loader *agentebpf.Loader, grpcLoader *agentebpf.GRPCLoader) *nefiv1.AgentTelemetry {
+func buildAgentTelemetry(counters *agentmetrics.Counters, resolver *agentk8s.Resolver, loader *agentebpf.Loader, grpcLoader *agentebpf.GRPCLoader) (*nefiv1.AgentTelemetry, agentebpf.IOArgsFailures) {
 	s := counters.Snapshot()
 	var lastSuccess int64
 	var lastError string
@@ -821,7 +822,7 @@ func buildAgentTelemetry(counters *agentmetrics.Counters, resolver *agentk8s.Res
 		GrpcUprobeFailureReasons:    grpcAttachStats.FailureReasons,
 		GrpcUprobeTargets:           grpcUprobeTargetTelemetry(grpcAttachStats.Targets),
 		GrpcUprobeTargetsTruncated:  grpcAttachStats.TargetsTruncated,
-	}
+	}, bpfStats.ArgsFailures
 }
 
 func socketIOTelemetry(stats *agentebpf.BPFStatsSnapshot) []*nefiv1.SocketIOStats {

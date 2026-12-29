@@ -72,6 +72,8 @@ def profiles(name, seconds):
 
 
 def run(args, cases):
+    if len({case.get("DNS", False) for case in cases}) > 1:
+        raise ValueError("HTTP-only and DNS-enabled trials require separate capture Pods")
     k = ["kubectl", "--context", args.context, "-n", "nefi"]
 
     def get(name):

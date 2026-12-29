@@ -17,6 +17,10 @@ struct event_stats_t {
 	struct io_counts_t io[IO_PROTOCOLS][2];
 	struct submit_counts_t grpc;
 	struct submit_counts_t ssl;
+	// Syscall entry failures precede both protocol detection and ring output.
+	u64 args_full;
+	u64 args_nomem;
+	u64 args_other;
 };
 
 struct {

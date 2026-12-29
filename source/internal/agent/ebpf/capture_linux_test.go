@@ -39,6 +39,16 @@ func liveCapture(t *testing.T, partial bool) {
 	}
 	spec, err := loadNefiTrace()
 	must(err)
+	for _, name := range []string{"active_send_args", "active_recv_args"} {
+		m := spec.Maps[name]
+		if m == nil || m.MaxEntries != 65536 || m.Flags&unix.BPF_F_NO_PREALLOC == 0 {
+			t.Fatalf("unexpected in-flight map: %s", name)
+		}
+		if partial {
+			// Force admission failure with one inert key in this private map.
+			m.MaxEntries = 1
+		}
+	}
 	var want []string
 	if partial {
 		// Force a load error in one optional program before any attachment.
@@ -193,6 +203,29 @@ func liveCapture(t *testing.T, partial bool) {
 				t.Fatalf("%s: want HTTP direction %d for self, got pid=%d protocol=%v direction=%d",
 					method, direction, event.PID, event.Protocol, event.Direction)
 			}
+		}
+	}
+	if partial {
+		before, err := l.BPFStats()
+		must(err)
+		for dir, m := range []*ciliumebpf.Map{l.objs.ActiveSendArgs, l.objs.ActiveRecvArgs} {
+			must(m.Put(uint64(0), make([]byte, m.ValueSize())))
+			_, err = client.Write(request)
+			must(err)
+			_, err = io.ReadFull(server, in)
+			must(err)
+			must(m.Delete(uint64(0)))
+			l.reader.SetDeadline(time.Now().Add(3 * time.Second))
+			must(l.ReadInto(&record))
+			after, err := l.BPFStats()
+			must(err)
+			want := before.ArgsFailures
+			want.Full++
+			if after.ArgsFailures != want || after.MainEventsSubmitted != before.MainEventsSubmitted+1 ||
+				after.MainRingbufReserveFailed != before.MainRingbufReserveFailed || int(record.Event.Direction) == dir {
+				t.Fatalf("saturating direction %d affected peer or loss accounting: %+v", dir, after.ArgsFailures)
+			}
+			before = after
 		}
 	}
 	if !partial && os.Getenv("NEFI_TEST_BURST") == "1" {
