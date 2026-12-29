@@ -22,8 +22,8 @@ func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
 		switch model.Protocol(ev.Protocol) {
 		case model.ProtoHTTP:
 			v.HttpMethod, v.HttpPath, v.HttpStatus = r.Operation, r.Resource, r.StatusCode
-		case model.ProtoRedis:
-			v.SemanticProtocol = model.SemanticProtocolRedis
+		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:
+			v.SemanticProtocol = model.SemanticProtocolLabel(model.Protocol(ev.Protocol))
 			v.SemanticOperation, v.SemanticResource = r.Operation, r.Resource
 			v.SemanticStatus, v.SemanticStatusCode = r.Status, r.StatusCode
 			v.SemanticResult = uint32(model.SemanticResultSuccess)

@@ -48,10 +48,21 @@ type session interface {
 	expired(uint64) bool
 }
 
+type factory func(uint8) session
+
+var sessions = [256]factory{
+	model.ProtoHTTP:  orderedSession,
+	model.ProtoRedis: orderedSession,
+	model.ProtoPgSQL: postgresSession,
+}
+
+func orderedSession(first uint8) session { return &ordered{request: first} }
+
+func Supports(protocol model.Protocol) bool { return sessions[protocol] != nil }
+
 func newSession(protocol model.Protocol, first uint8) session {
-	switch protocol {
-	case model.ProtoHTTP, model.ProtoRedis:
-		return &ordered{request: first}
+	if f := sessions[protocol]; f != nil {
+		return f(first)
 	}
 	return nil
 }

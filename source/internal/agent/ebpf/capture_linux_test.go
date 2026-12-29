@@ -318,6 +318,7 @@ func liveCapture(t *testing.T, partial bool) {
 					t.Fatal("FIN changed payload length or continuity")
 				}
 			}
+			t.Run("protocols", func(t *testing.T) { liveProtocols(t, l, listener) })
 		}
 	}
 }

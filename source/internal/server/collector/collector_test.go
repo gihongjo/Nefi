@@ -14,6 +14,19 @@ func newService() *Service {
 	return &Service{peers: newGRPCPeerTracker()}
 }
 
+func TestCombinedSQLResultsRequireMatchingProtocol(t *testing.T) {
+	ev := &nefiv1.TraceEvent{Protocol: uint32(model.ProtoPgSQL), SemanticProtocol: model.SemanticProtocolPostgreSQL,
+		SemanticResult: uint32(model.SemanticResultSuccess), SemanticOperation: "SELECT",
+		AdditionalResults: []*nefiv1.AdditionalResult{{Operation: "INSERT", StatusCode: 1, Status: "23505"}}}
+	if len(cleanResults(ev)) != 1 {
+		t.Fatal("lost combined response")
+	}
+	ev.SemanticProtocol = model.SemanticProtocolMySQL
+	if cleanResults(ev) != nil {
+		t.Fatal("accepted cross-protocol results")
+	}
+}
+
 func TestOneIOWithMultipleReplies(t *testing.T) {
 	st := store.New(10)
 	defer st.Close()

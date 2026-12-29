@@ -1044,6 +1044,16 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		mtype = MSG_UNKNOWN;
 	} else {
 		struct infer_result_t r = infer_protocol(probe, probe_len, cs, proto_mask);
+		// Recognize connection setup before the first query. These signatures
+		// only apply at verified byte zero, not arbitrary midstream payloads.
+		if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
+		    !probe_status && protocol_enabled(proto_mask, PROTO_PGSQL) &&
+		    ((probe_len >= 9 && read_big_endian_s32(probe) >= 9 &&
+		      read_big_endian_s32(probe) <= 8192 && read_big_endian_s32(probe + 4) == 196608 &&
+		      probe[8] >= 'a' && probe[8] <= 'z') ||
+		     (probe_len >= 5 && probe[0] == 'P' && read_big_endian_s32(probe + 1) >= 8 &&
+		      read_big_endian_s32(probe + 1) < 8192)))
+			r.protocol = PROTO_PGSQL;
 		// The first fragment may be shorter than the normal inference window.
 		if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
 		    r.protocol == PROTO_UNKNOWN && !probe_status) {

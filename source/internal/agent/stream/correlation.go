@@ -1,8 +1,9 @@
 package stream
 
 import (
-	"github.com/gihongjo/nefi/internal/model"
 	"unsafe"
+
+	"github.com/gihongjo/nefi/internal/model"
 )
 
 // One event may finish multiple replies, but is never counted as multiple
@@ -19,6 +20,7 @@ type Message struct {
 	Complete                                 bool
 	KeyCount                                 int
 	Truncated                                bool
+	Attributes                               map[string]string
 }
 
 type request struct {

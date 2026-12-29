@@ -125,9 +125,16 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 		return nil
 	}
 	http := ev.Protocol == uint32(model.ProtoHTTP) && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
-	redis := ev.Protocol == uint32(model.ProtoRedis) && ev.SemanticProtocol == model.SemanticProtocolRedis &&
-		model.IsCompletedSemanticResult(ev.SemanticResult)
-	if (!http && !redis) || ev.SemanticResult == uint32(model.SemanticResultObserved) {
+	protocol := model.Protocol(ev.Protocol)
+	if uint32(protocol) != ev.Protocol {
+		return nil
+	}
+	semantic := false
+	switch protocol {
+	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:
+		semantic = ev.SemanticProtocol == model.SemanticProtocolLabel(protocol) && model.IsCompletedSemanticResult(ev.SemanticResult)
+	}
+	if (!http && !semantic) || ev.SemanticResult == uint32(model.SemanticResultObserved) {
 		return nil
 	}
 	for _, r := range ev.AdditionalResults {
@@ -141,7 +148,7 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 			}
 			r.Resource, r.Status = model.FilterHTTPPath(r.Resource), ""
 		} else {
-			if r.StatusCode != 0 && r.StatusCode != 1 {
+			if r.StatusCode < -1 || r.StatusCode > 65535 || (protocol == model.ProtoRedis || protocol == model.ProtoPgSQL) && (r.StatusCode < 0 || r.StatusCode > 1) {
 				return nil
 			}
 			r.Resource = model.FilterSemanticFieldValue(r.Resource)

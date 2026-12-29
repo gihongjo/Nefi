@@ -1,0 +1,91 @@
+package ebpf
+
+import (
+	"encoding/binary"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/gihongjo/nefi/internal/agent/stream"
+	"github.com/gihongjo/nefi/internal/model"
+)
+
+type exchange struct {
+	proto model.Protocol
+	steps []wireStep
+}
+type wireStep struct {
+	server   bool
+	wire     string
+	complete string
+}
+
+func protocolCases() []exchange {
+	pg := func(tag byte, s string) string {
+		return string(binary.BigEndian.AppendUint32([]byte{tag}, uint32(4+len(s)))) + s
+	}
+	q := pg('Q', "SELECT id FROM accounts\x00")
+	done := pg('C', "SELECT 1\x00")
+	return []exchange{
+		{model.ProtoPgSQL, []wireStep{
+			{false, "\x00\x00\x00\x10\x00\x03\x00\x00user\x00a\x00\x00", ""},
+			{true, pg('Z', "I"), ""},
+			{false, q[:6], ""}, {false, q[6:], ""},
+			{true, done[:4], ""}, {true, done[4:] + pg('Z', "I"), "SELECT"},
+		}},
+	}
+}
+
+// Exercise both socket endpoints under a mixed mask, including every split
+// syscall, without ever printing a payload or using a real service.
+func liveProtocols(t *testing.T, l *Loader, ln net.Listener) {
+	if err := l.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP, model.ProtoRedis, model.ProtoHTTP2, model.ProtoDNS, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range protocolCases() {
+		t.Run(model.SemanticProtocolLabel(tc.proto), func(t *testing.T) {
+			client, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			server, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer server.Close()
+			deadline := time.Now().Add(3 * time.Second)
+			client.SetDeadline(deadline)
+			server.SetDeadline(deadline)
+			l.reader.SetDeadline(deadline)
+			var tr stream.Tracker
+			for i, s := range tc.steps {
+				tx, rx := client, server
+				if s.server {
+					tx, rx = rx, tx
+				}
+				if n, err := tx.Write([]byte(s.wire)); err != nil || n != len(s.wire) {
+					t.Fatalf("step %d write %d: %v", i, n, err)
+				}
+				if _, err := io.ReadFull(rx, make([]byte, len(s.wire))); err != nil {
+					t.Fatal(err)
+				}
+				for d := range 2 {
+					var rec EventRecord
+					if err := l.ReadInto(&rec); err != nil {
+						t.Fatalf("step %d dir %d: %v", i, d, err)
+					}
+					e := &rec.Event
+					if int(e.Direction) != d || e.Protocol != tc.proto || !rec.TCP.Present || rec.TCP.Ambiguous || int(e.MsgSize) != len(s.wire) {
+						t.Fatalf("step %d dir %d: protocol=%d bytes=%d", i, d, e.Protocol, e.MsgSize)
+					}
+					got := tr.Feed(e, rec.TCP)
+					if tr.Stats != (stream.Counters{}) || got.First.Complete != (s.complete != "") || got.First.Complete && got.First.Operation != s.complete || len(got.More) > 0 {
+						t.Fatalf("step %d dir %d: complete=%t counters=%+v", i, d, got.First.Complete, tr.Stats)
+					}
+				}
+			}
+		})
+	}
+}

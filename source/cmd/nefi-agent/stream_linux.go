@@ -11,7 +11,7 @@ import (
 // Never fall back to an FD cache for an unverified segment on a tracked
 // source. Uprobe and decoded gRPC records have no TCP envelope.
 func (e *semanticEnricher) enrichCapture(ev *model.DataEvent, pod string, p model.TCPProof) agentgrpc.EventMetadata {
-	if !p.Present || (ev.Protocol != model.ProtoHTTP && ev.Protocol != model.ProtoRedis) {
+	if !p.Present || !stream.Supports(ev.Protocol) {
 		return e.enrich(ev, pod)
 	}
 	return streamMetadata(ev.Protocol, e.streams.Feed(ev, p))
@@ -19,11 +19,12 @@ func (e *semanticEnricher) enrichCapture(ev *model.DataEvent, pod string, p mode
 
 func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.EventMetadata {
 	m := results.First
-	md := agentgrpc.EventMetadata{
-		HTTPMethod: m.Operation, HTTPPath: m.Resource, HTTPContentType: m.ContentType,
-		HTTPStatus: m.Code, LatencyNs: m.Latency, UnmatchedHTTP: m.Code != 0 && !m.Complete,
-	}
-	if protocol == model.ProtoRedis {
+	md := agentgrpc.EventMetadata{LatencyNs: m.Latency}
+	switch protocol {
+	case model.ProtoHTTP:
+		md.HTTPMethod, md.HTTPPath, md.HTTPContentType = m.Operation, m.Resource, m.ContentType
+		md.HTTPStatus, md.UnmatchedHTTP = m.Code, m.Code != 0 && !m.Complete
+	case model.ProtoRedis:
 		if m.Operation == "" {
 			return agentgrpc.EventMetadata{}
 		}
@@ -35,6 +36,20 @@ func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.Ev
 		entry := semanticRedisEntry{operation: m.Operation, resource: m.Resource, keyCount: m.KeyCount, truncated: m.Truncated}
 		md = redisResponseMetadata(entry, &redisparse.Response{Status: m.Status, Error: m.Code != 0}, 0)
 		md.LatencyNs = m.Latency
+	default:
+		if m.Operation == "" {
+			return agentgrpc.EventMetadata{}
+		}
+		md.SemanticProtocol = model.SemanticProtocolLabel(protocol)
+		md.SemanticOperation, md.SemanticResource = m.Operation, m.Resource
+		md.SemanticAttributes, md.SemanticTruncated = m.Attributes, m.Truncated
+		md.SemanticStatus, md.SemanticStatusCode = m.Status, m.Code
+		if m.Complete {
+			md.SemanticResult = model.SemanticResultSuccess
+			if m.Code != 0 {
+				md.SemanticResult = model.SemanticResultError
+			}
+		}
 	}
 	for _, v := range results.More {
 		md.Additional = append(md.Additional, &nefiv1.AdditionalResult{
