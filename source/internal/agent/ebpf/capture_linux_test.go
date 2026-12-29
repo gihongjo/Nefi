@@ -245,6 +245,25 @@ func liveCapture(t *testing.T, partial bool) {
 			}
 		}
 		must(l.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP}))
+		// An unknown first write must count without creating a detail event.
+		unknown, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+		must(err)
+		defer unknown.Close()
+		peer, err := listener.Accept()
+		must(err)
+		defer peer.Close()
+		must(peer.SetReadDeadline(time.Now().Add(3 * time.Second)))
+		_, err = unknown.Write([]byte{1, 2, 3})
+		must(err)
+		_, err = io.ReadFull(peer, in[:3])
+		must(err)
+		unclassified, err := l.BPFStats()
+		must(err)
+		for dir, v := range unclassified.Traffic {
+			if v.Calls != after.Traffic[dir].Calls+1 || v.Bytes != after.Traffic[dir].Bytes+3 || unclassified.IO != after.IO {
+				t.Fatalf("unclassified socket traffic in direction %d was miscounted", dir)
+			}
+		}
 	}
 	if partial {
 		before, err := l.BPFStats()
@@ -279,7 +298,7 @@ func liveCapture(t *testing.T, partial bool) {
 		liveUprobeRecords(t, l, ssl, grpc)
 		after, err := l.BPFStats()
 		must(err)
-		if before.IO != after.IO || after.GRPCEventsSubmitted-before.GRPCEventsSubmitted != 2 ||
+		if before.IO != after.IO || before.Traffic != after.Traffic || after.GRPCEventsSubmitted-before.GRPCEventsSubmitted != 2 ||
 			after.SSLEventsSubmitted-before.SSLEventsSubmitted != 5 {
 			t.Fatal("uprobe records lost or counted as socket I/O")
 		}
@@ -526,6 +545,10 @@ func liveBurst(t *testing.T, l *Loader, client, server net.Conn, request []byte)
 		}
 		for dir, v := range after.IO[model.ProtoHTTP] {
 			prev := before.IO[model.ProtoHTTP][dir]
+			if after.Traffic[dir].Calls-before.Traffic[dir].Calls != uint64(tc.pairs) ||
+				after.Traffic[dir].Bytes-before.Traffic[dir].Bytes != uint64(tc.pairs*len(request)) {
+				t.Fatalf("direction %d: ring pressure affected socket totals", dir)
+			}
 			if v.Submitted-prev.Submitted+v.Failed-prev.Failed != uint64(tc.pairs) ||
 				v.Bytes-prev.Bytes != uint64(tc.pairs*len(request)) ||
 				v.FailedBytes-prev.FailedBytes != (v.Failed-prev.Failed)*uint64(len(request)) {

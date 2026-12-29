@@ -140,32 +140,33 @@ type grpcUprobeTargetResponse struct {
 var procPathPattern = regexp.MustCompile(`/proc/[0-9]+(?:/root)?(?:/[^\s,"']*)?`)
 
 type eventResponse struct {
+	TimestampNs     uint64  `json:"ts"`
+	PID             uint32  `json:"pid"`
+	FD              uint32  `json:"fd"`
+	MsgSize         uint32  `json:"msg_size"`
+	Direction       uint32  `json:"direction"`
+	Protocol        uint32  `json:"protocol"`
+	Comm            string  `json:"comm"`
+	Namespace       string  `json:"namespace,omitempty"`
+	PodName         string  `json:"pod_name,omitempty"`
+	NodeName        string  `json:"node_name,omitempty"`
+	HttpMethod      string  `json:"http_method,omitempty"`
+	HttpPath        string  `json:"http_path,omitempty"`
+	HttpStatus      int32   `json:"http_status,omitempty"`
+	HttpContentType string  `json:"http_content_type,omitempty"`
+	LatencyMs       float64 `json:"latency_ms,omitempty"`
+	RemotePod       string  `json:"remote_pod,omitempty"`
+	RemoteNs        string  `json:"remote_ns,omitempty"`
+	RemoteKind      string  `json:"remote_kind,omitempty"`
+	RemoteIp        uint32  `json:"remote_ip,omitempty"`
+	RemoteAddr      string  `json:"remote_addr,omitempty"`
+	RemotePort      uint32  `json:"remote_port,omitempty"`
+	GrpcPath        string  `json:"grpc_path,omitempty"`
+	GrpcStatus      *int32  `json:"grpc_status,omitempty"`
+	GrpcStreamId    uint32  `json:"grpc_stream_id,omitempty"`
+
 	AdditionalResults []*nefiv1.AdditionalResult `json:"additional_results,omitempty"`
 	UnmatchedHTTP     bool                       `json:"unmatched_http,omitempty"`
-	TimestampNs       uint64                     `json:"ts"`
-	PID               uint32                     `json:"pid"`
-	FD                uint32                     `json:"fd"`
-	MsgSize           uint32                     `json:"msg_size"`
-	Direction         uint32                     `json:"direction"`
-	Protocol          uint32                     `json:"protocol"`
-	Comm              string                     `json:"comm"`
-	Namespace         string                     `json:"namespace,omitempty"`
-	PodName           string                     `json:"pod_name,omitempty"`
-	NodeName          string                     `json:"node_name,omitempty"`
-	HttpMethod        string                     `json:"http_method,omitempty"`
-	HttpPath          string                     `json:"http_path,omitempty"`
-	HttpStatus        int32                      `json:"http_status,omitempty"`
-	HttpContentType   string                     `json:"http_content_type,omitempty"`
-	LatencyMs         float64                    `json:"latency_ms,omitempty"`
-	RemotePod         string                     `json:"remote_pod,omitempty"`
-	RemoteNs          string                     `json:"remote_ns,omitempty"`
-	RemoteKind        string                     `json:"remote_kind,omitempty"`
-	RemoteIp          uint32                     `json:"remote_ip,omitempty"`
-	RemoteAddr        string                     `json:"remote_addr,omitempty"`
-	RemotePort        uint32                     `json:"remote_port,omitempty"`
-	GrpcPath          string                     `json:"grpc_path,omitempty"`
-	GrpcStatus        *int32                     `json:"grpc_status,omitempty"`
-	GrpcStreamId      uint32                     `json:"grpc_stream_id,omitempty"`
 
 	SemanticProtocol   string            `json:"semantic_protocol,omitempty"`
 	SemanticOperation  string            `json:"semantic_operation,omitempty"`

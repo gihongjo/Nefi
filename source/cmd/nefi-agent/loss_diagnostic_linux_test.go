@@ -86,7 +86,7 @@ type lossReport struct {
 	HeapAllocBytes, PeakRSSKiB, MemoryCurrentBytes                         uint64
 	Procs                                                                  int
 	DNSRead, DNSFailed                                                     uint64
-	Completed, Suppressed                                                  uint64
+	Completed, Suppressed, Mismatched                                      uint64
 	SchedSamples, SchedOver1MS, PressureReads, GapPeakBytes                uint64
 	BackloggedGap, Decode                                                  latency
 	Wait, Policy, Proc, Semantic, Enqueue                                  latency
@@ -427,9 +427,10 @@ readLoop:
 			if response && md.HTTPStatus == 204 && md.HTTPMethod == "GET" && md.LatencyNs > 0 {
 				want := strconv.Itoa(int((last[0]-1)/4)*2 + 10000000)
 				if md.HTTPPath != "/"+want {
-					t.Fatal("transaction paired with wrong request")
+					r.Mismatched++
+				} else {
+					r.Completed++
 				}
-				r.Completed++
 			} else if response {
 				r.Suppressed++
 			}
@@ -597,6 +598,16 @@ readLoop:
 	data, err := json.Marshal(r)
 	requireOK(t, err)
 	fmt.Printf("LOSS %s\n", data)
+	if c.Transactions {
+		if r.Failed == 0 && r.Completed != uint64(c.Events/2) {
+			t.Fatal("incomplete transaction accounting without ring loss")
+		}
+		// Legacy correlation can shift after a drop. Preserve that outcome
+		// in the control data, but fail any such match on the tracked path.
+		if os.Getenv("NEFI_LOSS_TCP") == "1" && r.Mismatched != 0 {
+			t.Fatal("tracked response paired with wrong request")
+		}
+	}
 	if r.Read != r.Submitted || r.Submitted+r.Failed != uint64(c.Events) || r.Filtered != 0 || r.Received != r.Sent || r.Dropped != 0 || r.InvalidSequence != 0 {
 		t.Fatal("unaccounted or downstream losses")
 	}

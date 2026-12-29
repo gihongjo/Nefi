@@ -28,6 +28,15 @@ func parseConfigForTest(t *testing.T, args ...string) agentConfig {
 	return parseConfig()
 }
 
+func TestTCPTrackingOptIn(t *testing.T) {
+	if parseConfigForTest(t).captureOptions().TrackTCP {
+		t.Fatal("enabled TCP hooks by default")
+	}
+	if opts := parseConfigForTest(t, "--track-tcp").captureOptions(); !opts.TrackTCP || opts.BodyRingMiB != 0 {
+		t.Fatal("TCP tracking must be independent of body capture")
+	}
+}
+
 func TestHTTPBodyConfig(t *testing.T) {
 	if opts := parseConfigForTest(t).captureOptions(); opts.BodyRingMiB != 0 || opts.ForceInline {
 		t.Fatal("default capture must not allocate the body ring")

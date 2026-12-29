@@ -70,6 +70,29 @@ func TestMultipleRepliesAndMissingRequest(t *testing.T) {
 	}
 }
 
+func TestMergedRedisSuccessAndError(t *testing.T) {
+	a := new(Aggregator)
+	a.record(&nefiv1.TraceEvent{
+		Protocol: uint32(model.ProtoRedis), SemanticProtocol: model.SemanticProtocolRedis,
+		SemanticOperation: "GET", SemanticResource: "key:len<=8", SemanticResult: uint32(model.SemanticResultSuccess),
+		AdditionalResults: []*nefiv1.AdditionalResult{{Operation: "PING", Resource: "(no-key)", StatusCode: 1, Status: "ERR", LatencyNs: 37}},
+	})
+	var got Counts
+	for _, b := range a.buckets {
+		for key, c := range b.stats {
+			if key.Protocol != "redis" || c.Total != 1 {
+				t.Fatal("incorrect RESP2 aggregation")
+			}
+			got.Success += c.Success
+			got.Error += c.Error
+			got.LatencySum += c.LatencySum
+		}
+	}
+	if got.Success != 1 || got.Error != 1 || got.LatencySum != 37 {
+		t.Fatal("lost a coalesced Redis reply")
+	}
+}
+
 func TestSemanticRecordFieldsTreatsTLSHTTPMetadataAsHTTP(t *testing.T) {
 	ev := &nefiv1.TraceEvent{
 		Protocol:   uint32(model.ProtoTLS),
