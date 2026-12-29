@@ -13,6 +13,10 @@ import (
 )
 
 type grpcTraceEventStatsT struct {
+	Traffic [2]struct {
+		Calls uint64
+		Bytes uint64
+	}
 	Io [14][2]struct {
 		Events struct {
 			Submitted uint64

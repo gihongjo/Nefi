@@ -55,10 +55,15 @@ func liveCapture(t *testing.T, partial bool) {
 		spec.Programs["tp_sys_exit_sendmsg"].Instructions = nil
 		want = []string{"sendmsg/recvmsg"}
 	}
-	l, err := loadWithCapture(spec, CaptureOptions{})
+	tracking := os.Getenv("NEFI_TEST_TCP") == "1" && !partial
+	l, err := loadWithCapture(spec, CaptureOptions{TrackTCP: tracking})
 	must(err)
 	defer l.Close()
-	if !slices.Equal(l.UnavailableGroups(), want) || len(l.links) != 24-4*len(want) {
+	links, header := 24, 64
+	if tracking {
+		links, header = 28, 104
+	}
+	if !slices.Equal(l.UnavailableGroups(), want) || len(l.links) != links-4*len(want) {
 		t.Fatalf("unavailable=%v links=%d, expected unavailable=%v", l.UnavailableGroups(), len(l.links), want)
 	}
 	ssl, err := NewSSLLoader(l.EventsMap(), l.EventStatsMap(), l.ConnInfoMap())
@@ -141,6 +146,15 @@ func liveCapture(t *testing.T, partial bool) {
 	}
 	var record EventRecord
 	var submitted uint64
+	var cookies [2]uint64
+	if tracking {
+		for i, raw := range []syscall.RawConn{tx, rx} {
+			must(raw.Control(func(fd uintptr) {
+				cookies[i], err = unix.GetsockoptUint64(int(fd), unix.SOL_SOCKET, unix.SO_COOKIE)
+			}))
+			must(err)
+		}
+	}
 	for _, method := range []string{"read/write", "sendmsg/recvmsg", "readv/writev", "split4", "split32", "sendto/recvfrom"} {
 		captured := request
 		switch method {
@@ -196,7 +210,16 @@ func liveCapture(t *testing.T, partial bool) {
 		for _, direction := range []uint8{0, 1} {
 			must(l.ReadInto(&record))
 			event := &record.Event
-			if len(record.raw.RawSample) != 64+len(captured) || !slices.Equal(event.Payload(), captured) {
+			if tracking {
+				p := record.TCP
+				if !p.Present || p.Cookie != cookies[direction] || p.Bytes != uint32(len(request)) ||
+					p.Position[direction] != (submitted/2-1)*uint64(len(request)) || p.Position[1-direction] != 0 ||
+					p.Ambiguous != (method == "split4" || method == "split32") {
+					t.Fatalf("%s direction=%d cookie_match=%t position=%v bytes=%d ambiguous=%t", method, direction,
+						p.Cookie == cookies[direction], p.Position, p.Bytes, p.Ambiguous)
+				}
+			}
+			if len(record.raw.RawSample) != header+len(captured) || !slices.Equal(event.Payload(), captured) {
 				t.Fatalf("%s: wrong capture length or content", method)
 			}
 			if event.PID != pid || event.Protocol != model.ProtoHTTP || event.Direction != direction {
@@ -204,6 +227,24 @@ func liveCapture(t *testing.T, partial bool) {
 					method, direction, event.PID, event.Protocol, event.Direction)
 			}
 		}
+	}
+	if tracking {
+		before, err := l.BPFStats()
+		must(err)
+		must(l.ReplaceEnabledProtocols(nil))
+		_, err = client.Write(request)
+		must(err)
+		_, err = io.ReadFull(server, in)
+		must(err)
+		after, err := l.BPFStats()
+		must(err)
+		for dir, v := range after.Traffic {
+			if v.Calls != before.Traffic[dir].Calls+1 || v.Bytes != before.Traffic[dir].Bytes+uint64(len(request)) ||
+				after.MainEventsSubmitted != before.MainEventsSubmitted {
+				t.Fatalf("disabled detail changed socket accounting in direction %d", dir)
+			}
+		}
+		must(l.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP}))
 	}
 	if partial {
 		before, err := l.BPFStats()

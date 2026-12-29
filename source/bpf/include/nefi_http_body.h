@@ -84,7 +84,7 @@ static __always_inline long output_continuation(struct data_event_t *event, u64 
 	const u32 header = __builtin_offsetof(struct data_event_t, msg);
 	if (!ring || !stats) {
 		event->capture = 1;
-		long ret = bpf_ringbuf_output(&events, event, header, 0);
+		long ret = submit_record(event, header);
 		if (!ret && stats)
 			stats->omitted++;
 		return ret;
@@ -95,7 +95,7 @@ static __always_inline long output_continuation(struct data_event_t *event, u64 
 		 (++stats->sequence & 0xffffffffffffULL);
 	event->capture = 2;
 	__builtin_memcpy(event->msg, &id, sizeof(id));
-	if (bpf_ringbuf_output(&events, event, header + sizeof(id), 0))
+	if (submit_record(event, header + sizeof(id)))
 		return -1;
 
 	struct body_record *rec = bpf_ringbuf_reserve(ring, sizeof(*rec), 0);

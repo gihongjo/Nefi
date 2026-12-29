@@ -135,6 +135,11 @@
     <div>커널에서 분류한 I/O 기준 · 최종 프로세스 필터 적용 전</div>
     {#each agents.filter(a => a.connected) as a}
       <p>{a.node_name || a.peer_addr || a.id}</p>
+      {#if !a.telemetry?.bpf_stats_last_error && (a.telemetry?.socket_send_calls || a.telemetry?.socket_recv_calls)}
+        <div>분류 전 소켓 I/O · 송신 {a.telemetry.socket_send_calls.toLocaleString()}건
+          ({a.telemetry.socket_send_bytes.toLocaleString()} B) · 수신 {a.telemetry.socket_recv_calls.toLocaleString()}건
+          ({a.telemetry.socket_recv_bytes.toLocaleString()} B)</div>
+      {/if}
       {#if a.telemetry?.bpf_stats_last_error || !a.telemetry?.socket_io?.length}
         <div>측정값 없음</div>
       {:else}

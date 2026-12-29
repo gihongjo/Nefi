@@ -106,6 +106,10 @@ type agentTelemetryResponse struct {
 	BPFMainEventsSubmitted      uint64                     `json:"bpf_main_events_submitted"`
 	BPFMainRingbufReserveFailed uint64                     `json:"bpf_main_ringbuf_reserve_failed"`
 	SocketIO                    []agentstate.SocketIO      `json:"socket_io,omitempty"`
+	SocketSendCalls             uint64                     `json:"socket_send_calls"`
+	SocketSendBytes             uint64                     `json:"socket_send_bytes"`
+	SocketRecvCalls             uint64                     `json:"socket_recv_calls"`
+	SocketRecvBytes             uint64                     `json:"socket_recv_bytes"`
 	HTTPBodyRingMiB             uint32                     `json:"http_body_ring_mib"`
 	HTTPBodyOmitted             uint64                     `json:"http_body_omitted"`
 	HTTPBodySubmitted           uint64                     `json:"http_body_submitted"`
@@ -303,6 +307,7 @@ func telemetryResponse(t agentstate.Telemetry) *agentTelemetryResponse {
 		t.EventsDropped == 0 && t.ConnHintsSent == 0 && t.ConnHintsDropped == 0 &&
 		t.TelemetrySent == 0 && t.TelemetryDropped == 0 && t.ResolverLastError == "" &&
 		t.BPFMainEventsSubmitted == 0 && t.BPFMainRingbufReserveFailed == 0 && len(t.SocketIO) == 0 &&
+		t.SocketSendCalls == 0 && t.SocketRecvCalls == 0 &&
 		t.HTTPBodyRingMiB == 0 && t.HTTPBodyOmitted == 0 && t.HTTPBodySubmitted == 0 &&
 		t.HTTPBodyDropped == 0 && t.HTTPBodyRead == 0 &&
 		t.BPFGRPCEventsSubmitted == 0 && t.BPFGRPCRingbufReserveFailed == 0 &&
@@ -331,6 +336,10 @@ func telemetryResponse(t agentstate.Telemetry) *agentTelemetryResponse {
 		BPFMainEventsSubmitted:      t.BPFMainEventsSubmitted,
 		BPFMainRingbufReserveFailed: t.BPFMainRingbufReserveFailed,
 		SocketIO:                    t.SocketIO,
+		SocketSendCalls:             t.SocketSendCalls,
+		SocketSendBytes:             t.SocketSendBytes,
+		SocketRecvCalls:             t.SocketRecvCalls,
+		SocketRecvBytes:             t.SocketRecvBytes,
 		HTTPBodyRingMiB:             t.HTTPBodyRingMiB,
 		HTTPBodyOmitted:             t.HTTPBodyOmitted,
 		HTTPBodySubmitted:           t.HTTPBodySubmitted,

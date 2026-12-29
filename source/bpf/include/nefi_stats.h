@@ -14,6 +14,10 @@ struct io_counts_t {
 
 #define IO_PROTOCOLS 14
 struct event_stats_t {
+	struct {
+		u64 calls;
+		u64 bytes;
+	} traffic[2];
 	struct io_counts_t io[IO_PROTOCOLS][2];
 	struct submit_counts_t grpc;
 	struct submit_counts_t ssl;

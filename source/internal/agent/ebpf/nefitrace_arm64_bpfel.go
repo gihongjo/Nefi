@@ -19,6 +19,13 @@ type nefiTraceArgsT struct {
 	Body       uint64
 	Fd         uint32
 	SegmentLen uint32
+	Tcp        struct {
+		Cookie     uint64
+		Sent       uint64
+		Received   uint64
+		Generation uint32
+		Advanced   uint32
+	}
 }
 
 type nefiTraceBodyStatsT struct {
@@ -44,6 +51,10 @@ type nefiTraceConnStateT struct {
 }
 
 type nefiTraceEventStatsT struct {
+	Traffic [2]struct {
+		Calls uint64
+		Bytes uint64
+	}
 	Io [14][2]struct {
 		Events struct {
 			Submitted uint64
@@ -107,6 +118,10 @@ type nefiTraceSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type nefiTraceProgramSpecs struct {
+	TcpRxBegin         *ebpf.ProgramSpec `ebpf:"tcp_rx_begin"`
+	TcpRxEnd           *ebpf.ProgramSpec `ebpf:"tcp_rx_end"`
+	TcpTxBegin         *ebpf.ProgramSpec `ebpf:"tcp_tx_begin"`
+	TcpTxEnd           *ebpf.ProgramSpec `ebpf:"tcp_tx_end"`
 	TpRawEnterWrite    *ebpf.ProgramSpec `ebpf:"tp_raw_enter_write"`
 	TpSchedProcessExit *ebpf.ProgramSpec `ebpf:"tp_sched_process_exit"`
 	TpSchedProcessFork *ebpf.ProgramSpec `ebpf:"tp_sched_process_fork"`
@@ -225,6 +240,10 @@ type nefiTraceVariables struct {
 //
 // It can be passed to loadNefiTraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nefiTracePrograms struct {
+	TcpRxBegin         *ebpf.Program `ebpf:"tcp_rx_begin"`
+	TcpRxEnd           *ebpf.Program `ebpf:"tcp_rx_end"`
+	TcpTxBegin         *ebpf.Program `ebpf:"tcp_tx_begin"`
+	TcpTxEnd           *ebpf.Program `ebpf:"tcp_tx_end"`
 	TpRawEnterWrite    *ebpf.Program `ebpf:"tp_raw_enter_write"`
 	TpSchedProcessExit *ebpf.Program `ebpf:"tp_sched_process_exit"`
 	TpSchedProcessFork *ebpf.Program `ebpf:"tp_sched_process_fork"`
@@ -254,6 +273,10 @@ type nefiTracePrograms struct {
 
 func (p *nefiTracePrograms) Close() error {
 	return _NefiTraceClose(
+		p.TcpRxBegin,
+		p.TcpRxEnd,
+		p.TcpTxBegin,
+		p.TcpTxEnd,
 		p.TpRawEnterWrite,
 		p.TpSchedProcessExit,
 		p.TpSchedProcessFork,

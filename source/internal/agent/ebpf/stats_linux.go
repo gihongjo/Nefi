@@ -22,6 +22,10 @@ func readBPFStats(m *ciliumebpf.Map) (BPFStatsSnapshot, error) {
 }
 
 func (s *BPFStatsSnapshot) addCPU(cpu *nefiTraceEventStatsT) {
+	for dir, traffic := range cpu.Traffic {
+		s.Traffic[dir].Calls += traffic.Calls
+		s.Traffic[dir].Bytes += traffic.Bytes
+	}
 	for protocol := range cpu.Io {
 		for dir, counters := range cpu.Io[protocol] {
 			v := &s.IO[protocol][dir]

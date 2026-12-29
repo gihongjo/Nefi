@@ -13,6 +13,7 @@ import (
 )
 
 type CaptureOptions struct {
+	TrackTCP    bool // opt in to verified syscall/TCP binding
 	BodyRingMiB int  // zero leaves the optional slot empty
 	ForceInline bool // explicit payload debugging only
 }

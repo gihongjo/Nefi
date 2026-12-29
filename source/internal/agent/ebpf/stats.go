@@ -14,6 +14,7 @@ type IOArgsFailures struct {
 }
 
 type BPFStatsSnapshot struct {
+	Traffic                  [2]struct{ Calls, Bytes uint64 }
 	IO                       [model.ProtoTLS + 1][2]SocketIO
 	ArgsFailures             IOArgsFailures
 	MainEventsSubmitted      uint64

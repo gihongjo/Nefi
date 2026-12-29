@@ -29,5 +29,5 @@ func NewDiagnosticLoader(mib int, opts CaptureOptions) (*Loader, error) {
 func (l *Loader) DiagnosticReader() *ringbuf.Reader { return l.reader }
 
 func DecodeDiagnosticRecord(e *EventRecord, raw []byte) error {
-	return decodeEvent(&e.Event, raw)
+	return e.decode(raw)
 }

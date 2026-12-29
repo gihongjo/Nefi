@@ -58,6 +58,7 @@ type Loader struct {
 	pressureAt  uint32
 	pressure    atomic.Uint64
 	forceInline bool
+	trackTCP    bool
 	body        *bodyReader
 }
 
@@ -92,7 +93,7 @@ func loadWithCapture(spec *ciliumebpf.CollectionSpec, opts CaptureOptions) (*Loa
 	if err != nil {
 		return nil, fmt.Errorf("reading sys_enter_write format: %w", err)
 	}
-	l := &Loader{forceInline: opts.ForceInline}
+	l := &Loader{forceInline: opts.ForceInline, trackTCP: opts.TrackTCP}
 	if err := l.loadGroups(spec, writeHook(format), ciliumebpf.ProgramOptions{KernelTypes: kernelTypes}); err != nil {
 		l.Close()
 		return nil, err
@@ -128,13 +129,32 @@ func tracepointFormat(event string) ([]byte, error) {
 type EventRecord struct {
 	raw   ringbuf.Record
 	Event model.DataEvent
+	TCP   model.TCPProof
+}
+
+func (rec *EventRecord) decode(b []byte) error {
+	rec.TCP = model.TCPProof{}
+	if len(b) >= 8 && binary.LittleEndian.Uint64(b) == 0xff4e454649000001 {
+		if len(b) < 40+64 || b[40+20] > 1 {
+			return errors.New("invalid TCP envelope")
+		}
+		u64 := binary.LittleEndian.Uint64
+		n := binary.LittleEndian.Uint32(b[36:])
+		rec.TCP = model.TCPProof{
+			Cookie: u64(b[8:]), Position: [2]uint64{u64(b[16:]), u64(b[24:])},
+			Generation: binary.LittleEndian.Uint32(b[32:]), Bytes: n & 0x7fffffff,
+			Ambiguous: n>>31 != 0, Present: true,
+		}
+		b = b[40:]
+	}
+	return decodeEvent(&rec.Event, b)
 }
 
 func (l *Loader) ReadInto(rec *EventRecord) error {
 	if err := l.reader.ReadInto(&rec.raw); err != nil {
 		return fmt.Errorf("reading ring buffer: %w", err)
 	}
-	if err := decodeEvent(&rec.Event, rec.raw.RawSample); err != nil {
+	if err := rec.decode(rec.raw.RawSample); err != nil {
 		return err
 	}
 	l.observeBacklog(&rec.raw, &rec.Event)
@@ -344,6 +364,9 @@ func (l *Loader) ReplaceEnabledProtocols(protocols []model.Protocol) error {
 	key := uint32(0)
 	if l.forceInline && mask != 0 {
 		mask |= 1 // HTTP_FORCE_INLINE: bit zero is reserved by ProtocolEnableMask.
+	}
+	if l.trackTCP && mask != 0 {
+		mask |= 1 << 63
 	}
 	if err := l.objs.ProtocolEnableMask.Put(key, mask); err != nil {
 		return fmt.Errorf("setting BPF protocol enable mask: %w", err)

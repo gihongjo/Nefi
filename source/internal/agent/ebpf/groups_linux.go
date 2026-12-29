@@ -93,10 +93,44 @@ func (l *Loader) loadGroups(spec *ciliumebpf.CollectionSpec, write string, opts 
 			return err
 		}
 	}
+	if l.trackTCP {
+		if err := l.attachTCP(spec, main, opts); err != nil {
+			return fmt.Errorf("TCP tracking requested but unavailable: %w", err)
+		}
+	}
 	if err := main.Assign(&l.objs); err != nil {
 		return fmt.Errorf("assigning main maps: %w", err)
 	}
 	log.Printf("[BPF] attached=%d write=%s", len(l.links), write)
+	return nil
+}
+
+var tcpPrograms = [...]string{"tcp_tx_begin", "tcp_tx_end", "tcp_rx_begin", "tcp_rx_end"}
+
+// Attach all four hooks before admitting any targets. On failure the caller
+// closes every link, rather than mixing partial evidence with FD correlation.
+func (l *Loader) attachTCP(spec *ciliumebpf.CollectionSpec, main *ciliumebpf.Collection, opts ciliumebpf.ProgramOptions) error {
+	sub := *spec
+	sub.Programs = make(map[string]*ciliumebpf.ProgramSpec, len(tcpPrograms))
+	for _, name := range tcpPrograms {
+		p := spec.Programs[name]
+		if p == nil || p.Type != ciliumebpf.Tracing {
+			return fmt.Errorf("missing TCP program %s", name)
+		}
+		sub.Programs[name] = p
+	}
+	coll, err := ciliumebpf.NewCollectionWithOptions(&sub, ciliumebpf.CollectionOptions{Programs: opts, MapReplacements: main.Maps})
+	if err != nil {
+		return loadError("tcp", err)
+	}
+	defer coll.Close()
+	for _, name := range tcpPrograms {
+		lnk, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
+		if err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
+		}
+		l.links = append(l.links, lnk)
+	}
 	return nil
 }
 

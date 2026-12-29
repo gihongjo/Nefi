@@ -33,7 +33,15 @@ func TestCaptureCompatibilityMatrix(t *testing.T) {
 						hooks[hook] = true
 					}
 				}
+				for _, name := range tcpPrograms {
+					if p := spec.Programs[name]; p == nil || p.Type != ciliumebpf.Tracing {
+						t.Fatalf("missing tracing hook %s", name)
+					}
+				}
 				for _, p := range spec.Programs {
+					if slices.Contains(tcpPrograms[:], p.Name) {
+						continue
+					}
 					hook := strings.TrimPrefix(p.SectionName, "tracepoint/")
 					if !hooks[hook] || p.Type != ciliumebpf.TracePoint {
 						t.Fatalf("unexpected program %s", p.SectionName)

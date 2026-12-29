@@ -47,6 +47,10 @@ type Telemetry struct {
 	BPFMainEventsSubmitted      uint64
 	BPFMainRingbufReserveFailed uint64
 	SocketIO                    []SocketIO
+	SocketSendCalls             uint64
+	SocketSendBytes             uint64
+	SocketRecvCalls             uint64
+	SocketRecvBytes             uint64
 	HTTPBodyRingMiB             uint32
 	HTTPBodyOmitted             uint64
 	HTTPBodySubmitted           uint64
@@ -211,6 +215,10 @@ func (r *Registry) RecordTelemetry(id, nodeName string, telemetry *nefiv1.AgentT
 		BPFMainEventsSubmitted:      telemetry.BpfMainEventsSubmitted,
 		BPFMainRingbufReserveFailed: telemetry.BpfMainRingbufReserveFailed,
 		SocketIO:                    socketIO(telemetry.SocketIo),
+		SocketSendCalls:             telemetry.SocketSendCalls,
+		SocketSendBytes:             telemetry.SocketSendBytes,
+		SocketRecvCalls:             telemetry.SocketRecvCalls,
+		SocketRecvBytes:             telemetry.SocketRecvBytes,
 		HTTPBodyRingMiB:             telemetry.HttpBodyRingMib,
 		HTTPBodyOmitted:             telemetry.HttpBodyOmitted,
 		HTTPBodySubmitted:           telemetry.HttpBodySubmitted,

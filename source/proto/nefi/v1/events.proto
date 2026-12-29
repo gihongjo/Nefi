@@ -77,6 +77,19 @@ message TraceEvent {
   // Canonical IPv4 or IPv6 address. remote_ip remains populated for legacy
   // IPv4 consumers; new consumers should prefer this validated field.
   string remote_addr = 43;
+
+  // More than one final reply may end within the same syscall. These carry
+  // metadata only, never separate events or additional I/O bytes.
+  repeated AdditionalResult additional_results = 44;
+  bool unmatched_http = 45; // directly observed status, not a confirmed transaction
+}
+
+message AdditionalResult {
+  string operation = 1;
+  string resource = 2;
+  int32 status_code = 3;
+  uint64 latency_ns = 4;
+  string status = 5;
 }
 
 message AgentTelemetry {
@@ -117,6 +130,11 @@ message AgentTelemetry {
   uint64 http_body_read = 33;
   // Cumulative, pre-userspace-policy syscall observations. Excludes uprobes.
   repeated SocketIOStats socket_io = 34;
+  // Before protocol inference. Includes unclassified positive socket I/O.
+  uint64 socket_send_calls = 35;
+  uint64 socket_send_bytes = 36;
+  uint64 socket_recv_calls = 37;
+  uint64 socket_recv_bytes = 38;
 }
 
 message SocketIOStats {

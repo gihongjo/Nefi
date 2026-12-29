@@ -7,6 +7,7 @@
 #include <linux/bpf.h>
 #include <linux/errno.h>
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
 #include "include/nefi_kernel.h"
 
 // byte order helpers — bpf_endian.h가 없는 환경을 위한 fallback
@@ -107,11 +108,21 @@ _Static_assert(__builtin_offsetof(struct data_event_t, remote_family) == 47, "da
 _Static_assert(__builtin_offsetof(struct data_event_t, remote_addr) == 48, "data_event_t.remote_addr offset changed");
 _Static_assert(__builtin_offsetof(struct data_event_t, msg) == 64, "data_event_t.msg offset changed");
 
+// Local to the syscall producer. TLS and decoded gRPC retain their legacy ABI.
+struct tcp_proof {
+	u64 cookie;
+	u64 sent;
+	u64 received;
+	u32 generation;
+	u32 advanced;
+};
+
 struct args_t {
 	u64 buf; // userspace buffer pointer
 	u64 body; // optional second vector after a 4-byte prefix
 	u32 fd;
 	u32 segment_len; // length of body, or of first vector if unsplit
+	struct tcp_proof tcp;
 };
 
 // Per-connection remote endpoint info (populated on accept/connect).
@@ -175,6 +186,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 4 * 1024 * 1024); // 4 MB
 } events SEC(".maps");
+#define TCP_ENVELOPE
 #include "include/nefi_ring.h"
 #include "include/nefi_http_body.h"
 
@@ -230,6 +242,8 @@ struct {
 	__type(key, u64);
 	__type(value, struct args_t);
 } active_recv_args SEC(".maps");
+
+#include "include/nefi_tcp.h"
 
 static __always_inline void track_io_args(void *map, u64 id, struct args_t *args)
 {
@@ -982,6 +996,12 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		return 0;
 
 	u64 conn_key = ((u64)pid << 32) | (u32)a->fd;
+	// Count even disabled and unclassified protocols; never count uprobes.
+	struct event_stats_t *stats = cpu_stats();
+	if (stats) {
+		stats->traffic[direction].calls++;
+		stats->traffic[direction].bytes += bytes;
+	}
 	u64 proto_mask = enabled_protocol_mask();
 	if (proto_mask == 0)
 		return 0;
@@ -1024,6 +1044,15 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		mtype = MSG_UNKNOWN;
 	} else {
 		struct infer_result_t r = infer_protocol(probe, probe_len, cs, proto_mask);
+		// The first fragment may be shorter than the normal inference window.
+		if ((proto_mask & TCP_TRACK) && a->tcp.cookie && !a->tcp.sent && !a->tcp.received &&
+		    r.protocol == PROTO_UNKNOWN && !probe_status) {
+			if (protocol_enabled(proto_mask, PROTO_HTTP) && http_start(probe))
+				r.protocol = PROTO_HTTP;
+			else if (protocol_enabled(proto_mask, PROTO_REDIS) && probe[0] == '*' &&
+				 probe_len >= 2 && probe[1] >= '1' && probe[1] <= '9')
+				r.protocol = PROTO_REDIS;
+		}
 		proto = r.protocol;
 		mtype = r.msg_type;
 
@@ -1119,6 +1148,16 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		__builtin_memset(event->remote_addr, 0, sizeof(event->remote_addr));
 	}
 	event->capture = 0;
+	if (proto_mask & TCP_TRACK) {
+		struct tcp_proof *proof = event_proof(event);
+		*proof = a->tcp;
+		// High bit: the payload cannot be used as a contiguous stream segment.
+		proof->advanced = (u32)io_bytes;
+		if (!a->tcp.cookie || a->tcp.advanced != io_bytes || split_body_len ||
+		    state_split_body_len || bytes != io_bytes)
+			proof->advanced |= 0x80000000U;
+		event->direction |= 0x80;
+	}
 
 	long ret;
 	if (proto == PROTO_HTTP && bytes >= MAX_MSG_SIZE && !a->segment_len &&
@@ -1127,8 +1166,7 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 			u32 end = short_http_header(event, a->buf);
 			if (end >= 4 && end <= HTTP_HEADER_LIMIT) {
 				event->capture = HTTP_HEADER_FLAG | end;
-				ret = bpf_ringbuf_output(&events, event,
-					__builtin_offsetof(struct data_event_t, msg) + end, 0);
+				ret = submit_record(event, __builtin_offsetof(struct data_event_t, msg) + end);
 				goto submitted;
 			}
 		} else if (mtype == MSG_UNKNOWN) {
@@ -1150,7 +1188,9 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 						    (void *)(a->buf + i));
 		}
 	} else {
-		bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)a->buf);
+		if (bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)a->buf)
+		    && (proto_mask & TCP_TRACK))
+			event_proof(event)->advanced |= 0x80000000U;
 	}
 
 	ret = output_event(event);
