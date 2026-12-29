@@ -28,7 +28,7 @@ func observedStatus(data []byte) Result {
 	return Result{}
 }
 
-func (c *connection) head(h *half, b []byte, requestSide bool, out *Result) bool {
+func (c *ordered) head(h *half, b []byte, requestSide bool, out *Result) bool {
 	f, ok := httpparse.ParseHead(b)
 	if !ok || requestSide != (f.Method != "") {
 		return false
@@ -70,7 +70,7 @@ func (c *connection) head(h *half, b []byte, requestSide bool, out *Result) bool
 	return true
 }
 
-func (c *connection) http(ev *model.DataEvent, out *Result) bool {
+func (c *ordered) http(ev *model.DataEvent, out *Result) bool {
 	h := &c.half[ev.Direction]
 	data := ev.Payload()
 	missing := uint64(ev.MsgSize) - uint64(len(data))

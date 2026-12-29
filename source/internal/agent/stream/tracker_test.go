@@ -49,7 +49,7 @@ func TestAdmission(t *testing.T) {
 
 func TestAdmissionLimit(t *testing.T) {
 	var tr Tracker
-	ev := model.DataEvent{TimestampNs: 1, MsgSize: 3}
+	ev := model.DataEvent{TimestampNs: 1, MsgSize: 3, Protocol: model.ProtoHTTP}
 	p := model.TCPProof{Present: true, Bytes: 3}
 	for i := 1; i <= maxConnections+1; i++ {
 		p.Cookie = uint64(i)

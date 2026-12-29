@@ -5,7 +5,6 @@ package stream
 
 import (
 	"time"
-	"unsafe"
 
 	"github.com/gihongjo/nefi/internal/model"
 )
@@ -39,16 +38,22 @@ type connection struct {
 	position [2]uint64
 	last     uint64
 	protocol model.Protocol
-	request  uint8
-	half     [2]half
-	pending  []request
-	strings  int
+	session
 }
 
-func (c *connection) retained() int {
-	return c.strings + len(c.half[0].reply.ContentType) + len(c.half[1].reply.ContentType) +
-		cap(c.half[0].fragment) + cap(c.half[1].fragment) +
-		cap(c.pending)*int(unsafe.Sizeof(request{}))
+// Protocol state is owned by one socket generation. Nothing survives discard.
+type session interface {
+	feed(*model.DataEvent, *Result) bool
+	retained() int
+	expired(uint64) bool
+}
+
+func newSession(protocol model.Protocol, first uint8) session {
+	switch protocol {
+	case model.ProtoHTTP, model.ProtoRedis:
+		return &ordered{request: first}
+	}
+	return nil
 }
 
 func (t *Tracker) discard(k key, c *connection) {
@@ -71,13 +76,7 @@ func (t *Tracker) Feed(ev *model.DataEvent, p model.TCPProof) Result {
 	}
 	before := c.retained()
 	var result Result
-	var ok bool
-	switch ev.Protocol {
-	case model.ProtoHTTP:
-		ok = c.http(ev, &result)
-	case model.ProtoRedis:
-		ok = c.redis(ev, &result)
-	}
+	ok := c.feed(ev, &result)
 	t.retained += c.retained() - before
 	if !ok || t.retained > maxRetained {
 		if !ok {
@@ -112,7 +111,7 @@ func (t *Tracker) admit(ev *model.DataEvent, p model.TCPProof) (key, *connection
 		t.Stats.Ambiguous++
 		return k, nil
 	}
-	if c != nil && len(c.pending) > 0 && now >= c.pending[0].start && now-c.pending[0].start >= ttl {
+	if c != nil && c.expired(now) {
 		t.discard(k, c)
 		t.Stats.Expired++
 		return k, nil
@@ -134,7 +133,12 @@ func (t *Tracker) admit(ev *model.DataEvent, p model.TCPProof) (key, *connection
 		if t.conns == nil {
 			t.conns = make(map[key]*connection)
 		}
-		c = &connection{protocol: ev.Protocol, request: ev.Direction}
+		s := newSession(ev.Protocol, ev.Direction)
+		if s == nil {
+			return k, nil
+		}
+		c = &connection{protocol: ev.Protocol, session: s}
+		t.retained += c.retained()
 		t.conns[k] = c
 	}
 	c.position[ev.Direction] += uint64(p.Bytes)

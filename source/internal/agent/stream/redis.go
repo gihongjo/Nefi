@@ -23,7 +23,7 @@ type respState struct {
 	commandLen                     int
 }
 
-func (c *connection) redis(ev *model.DataEvent, out *Result) bool {
+func (c *ordered) redis(ev *model.DataEvent, out *Result) bool {
 	h := &c.half[ev.Direction]
 	s := &h.resp
 	req := ev.Direction == c.request
