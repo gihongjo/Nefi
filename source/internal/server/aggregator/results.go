@@ -41,10 +41,12 @@ func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
 		}
 		protocol := ResultProtocol(ev)
 		switch protocol {
-		case model.ProtoHTTP2:
-			v.GrpcPath, v.GrpcStatus, v.GrpcStreamId = r.Resource, r.StatusCode, r.GrpcStreamId
-		case model.ProtoHTTP:
-			v.HttpMethod, v.HttpPath, v.HttpStatus = r.Operation, r.Resource, r.StatusCode
+		case model.ProtoHTTP2, model.ProtoHTTP:
+			if r.GrpcStreamId != 0 {
+				v.GrpcPath, v.GrpcStatus, v.GrpcStreamId = r.Resource, r.StatusCode, r.GrpcStreamId
+			} else {
+				v.HttpMethod, v.HttpPath, v.HttpStatus = r.Operation, r.Resource, r.StatusCode
+			}
 		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:
 			v.SemanticProtocol = model.SemanticProtocolLabel(protocol)
 			v.SemanticOperation, v.SemanticResource = r.Operation, r.Resource

@@ -20,6 +20,9 @@ func (e *semanticEnricher) enrichCapture(ev *model.DataEvent, pod string, p mode
 func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.EventMetadata {
 	m := results.First
 	md := agentgrpc.EventMetadata{LatencyNs: m.Latency}
+	if protocol == model.ProtoHTTP2 && m.Complete && m.StreamID == 0 {
+		protocol = model.ProtoHTTP
+	}
 	switch protocol {
 	case model.ProtoHTTP2:
 		md.GRPCStreamID, md.GRPCPath, md.GRPCStatus = m.StreamID, m.Resource, m.Code

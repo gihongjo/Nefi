@@ -2,6 +2,7 @@ package stream
 
 import (
 	"encoding/binary"
+	"strconv"
 	"strings"
 
 	"github.com/gihongjo/nefi/internal/semantic/grpcparse"
@@ -12,8 +13,10 @@ import (
 const preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
 type h2Call struct {
-	path  string
-	start uint64
+	path, method string
+	start, reply uint64
+	httpStatus   int32
+	grpc         bool
 }
 type h2Session struct {
 	client   byte
@@ -25,14 +28,17 @@ type h2Session struct {
 
 // HPACK is shared by streams in one direction, never across directions.
 type headerDecoder struct {
-	decoder *hpack.Decoder
-	id      uint32
-	start   uint64
-	end     bool
-	block   []byte
-	path    string
-	status  int32
-	invalid bool
+	decoder    *hpack.Decoder
+	id         uint32
+	start      uint64
+	end        bool
+	block      []byte
+	path       string
+	method     string
+	httpStatus int32
+	grpc       bool
+	status     int32
+	invalid    bool
 }
 
 func http2Session(uint8) session { return &packets{header: 9, packetCodec: &h2Session{}} }
@@ -103,7 +109,7 @@ func (h *h2Session) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 			return false
 		}
 		if dir != h.client && flags&1 != 0 {
-			h.calls.remove(id)
+			return h.end(id, -1, at, out)
 		}
 	case 4:
 		return id == 0 && (len(b)-9)%6 == 0 && (flags&1 == 0 || len(b) == 9)
@@ -115,6 +121,23 @@ func (h *h2Session) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 
 func (d *headerDecoder) emit(f hpack.HeaderField) {
 	switch f.Name {
+	case ":method":
+		switch f.Value {
+		case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT":
+			if d.method != "" {
+				d.invalid = true
+			}
+			d.method = f.Value
+		}
+	case ":status":
+		n, err := strconv.Atoi(f.Value)
+		if err != nil || len(f.Value) != 3 || n < 100 || n > 599 || d.httpStatus != 0 {
+			d.invalid = true
+			return
+		}
+		d.httpStatus = int32(n)
+	case "content-type":
+		d.grpc = d.grpc || strings.HasPrefix(f.Value, "application/grpc")
 	case ":path":
 		if d.path != "" {
 			d.invalid = true
@@ -141,11 +164,12 @@ func (h *h2Session) decode(d *headerDecoder, dir uint8, block []byte, out *Resul
 		d.decoder.SetMaxStringLength(maxFragment)
 	}
 	d.path, d.status = "", -1
+	d.method, d.httpStatus, d.grpc = "", 0, false
 	if _, err := d.decoder.Write(block); err != nil || d.decoder.Close() != nil || d.invalid {
 		return false
 	}
 	if dir == h.client {
-		if d.status >= 0 {
+		if d.status >= 0 || d.httpStatus != 0 {
 			return false
 		}
 		if d.path == "" {
@@ -156,7 +180,7 @@ func (h *h2Session) decode(d *headerDecoder, dir uint8, block []byte, out *Resul
 		}
 		h.last = id
 		path := strings.Clone(d.path)
-		if !h.calls.put(id, h2Call{path, d.start}) {
+		if !h.calls.put(id, h2Call{path: path, method: d.method, start: d.start, grpc: d.grpc}) {
 			return false
 		}
 		if out.First.StreamID == 0 {
@@ -164,18 +188,42 @@ func (h *h2Session) decode(d *headerDecoder, dir uint8, block []byte, out *Resul
 		}
 		return true
 	}
-	if d.path != "" || d.status >= 0 && !d.end {
+	if d.path != "" || d.method != "" || d.status >= 0 && !d.end {
 		return false
-	}
-	if !d.end {
-		return true
 	}
 	call := h.calls.get(id)
 	if call == nil {
 		return false
 	}
-	if d.status >= 0 && !out.complete(Message{Operation: "gRPC", Resource: call.path, StreamID: id, Code: d.status}, call.start, d.start) {
+	call.grpc = call.grpc || d.grpc
+	if d.httpStatus >= 200 {
+		if call.httpStatus != 0 {
+			return false
+		}
+		call.httpStatus, call.reply = d.httpStatus, d.start
+	}
+	if !d.end {
+		return true
+	}
+	return h.end(id, d.status, d.start, out)
+}
+
+// A gRPC response with missing trailers is not an HTTP success. For ordinary
+// HTTP/2, wait for END_STREAM but measure to the first final status header.
+func (h *h2Session) end(id uint32, status int32, at uint64, out *Result) bool {
+	call := h.calls.get(id)
+	if call == nil {
 		return false
+	}
+	switch {
+	case status >= 0:
+		if !out.complete(Message{Operation: "gRPC", Resource: call.path, StreamID: id, Code: status}, call.start, at) {
+			return false
+		}
+	case !call.grpc && call.method != "" && call.httpStatus >= 200:
+		if !out.complete(Message{Operation: call.method, Resource: call.path, Code: call.httpStatus}, call.start, call.reply) {
+			return false
+		}
 	}
 	h.calls.remove(id)
 	return true

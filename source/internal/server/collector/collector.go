@@ -128,7 +128,7 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 		return nil
 	}
 	protocol := aggregator.ResultProtocol(ev)
-	http := protocol == model.ProtoHTTP && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
+	http := (protocol == model.ProtoHTTP || protocol == model.ProtoHTTP2) && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
 	semantic := false
 	switch protocol {
 	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:
@@ -143,15 +143,15 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 			return nil
 		}
 		r.Operation = model.FilterSemanticFieldValue(r.Operation)
-		if grpc {
-			if r.GrpcStreamId == 0 || !model.IsValidGRPCStatus(r.StatusCode) {
+		if (grpc || http) && r.GrpcStreamId != 0 {
+			if ev.Protocol == uint32(model.ProtoHTTP) || !model.IsValidGRPCStatus(r.StatusCode) {
 				return nil
 			}
 			r.Operation, r.Resource, r.Status = "gRPC", model.FilterGRPCPath(r.Resource), ""
 			if r.Resource == "" {
 				return nil
 			}
-		} else if http {
+		} else if http || grpc {
 			if r.StatusCode < 200 || r.StatusCode > 599 {
 				return nil
 			}

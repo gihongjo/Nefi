@@ -75,6 +75,28 @@ func TestTrackedGRPCMultiplex(t *testing.T) {
 	}
 }
 
+func TestHTTP2FinalStatusAndMissingTrailers(t *testing.T) {
+	w := wireReplay{proto: model.ProtoHTTP2}
+	request := func(id uint32, ct string) []byte {
+		return buildSemanticHeadersFrame(id, 5, []hpack.HeaderField{{Name: ":method", Value: "POST"}, {Name: ":path", Value: "/v1/test?private=1"}, {Name: "content-type", Value: ct}})
+	}
+	status := func(id uint32) []byte {
+		return buildSemanticHeadersFrame(id, 4, []hpack.HeaderField{{Name: ":status", Value: "200"}})
+	}
+	end := func(id byte) []byte { return []byte{0, 0, 0, 0, 1, 0, 0, 0, id} }
+	w.send(0, http2Preface, request(1, "application/json"), request(3, "application/grpc"))
+	if w.send(1, status(1), status(3)).HTTPStatus != 0 {
+		t.Fatal("completion before DATA")
+	}
+	if md := w.send(1, end(3)); md.HTTPStatus != 0 || md.GRPCPath != "" {
+		t.Fatal("missing gRPC status treated as success")
+	}
+	md := w.send(1, end(1))
+	if md.HTTPMethod != "POST" || md.HTTPStatus != 200 || md.HTTPPath != "/v1/test" || md.LatencyNs != 1 {
+		t.Fatal(md)
+	}
+}
+
 func TestTrackedMySQL(t *testing.T) {
 	p := mysqlSemanticPacketWithSeq
 	w := wireReplay{proto: model.ProtoMySQL}
