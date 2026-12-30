@@ -18,6 +18,11 @@ type wireReplay struct {
 
 func TestTrackedKafka(t *testing.T) {
 	w := wireReplay{proto: model.ProtoKafka}
+	fire := kafkaSemanticProduceRequest(1, "orders")
+	fire[22], fire[23] = 0, 0 // after frame header, API, correlation ID and client name
+	if w.send(0, fire).SemanticResult != model.SemanticResultObserved {
+		t.Fatal("acks=0 must not await a response")
+	}
 	q := kafkaSemanticProduceRequest(1, "orders")
 	w.send(0, q[:4])
 	w.send(0, q[4:], kafkaSemanticFetchRequest(2, "events"))
@@ -33,6 +38,10 @@ func TestTrackedKafka(t *testing.T) {
 
 func TestTrackedAMQP(t *testing.T) {
 	w := wireReplay{proto: model.ProtoAMQP}
+	w.send(1, []byte("AMQP\x00\x00\x09\x01"))
+	if md := w.send(0, amqpSemanticReturnFrame(312, "private", "x", "a")); md.SemanticResult != model.SemanticResultError || md.LatencyNs != 0 {
+		t.Fatal("broker error lost")
+	}
 	pub := amqpSemanticPublishFrame("x", "a")
 	other := amqpSemanticPublishFrame("x", "b")
 	other[2] = 2

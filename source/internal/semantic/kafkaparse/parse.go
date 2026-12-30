@@ -24,6 +24,7 @@ const (
 )
 
 type Request struct {
+	NoReply       bool // Produce with required_acks=0
 	APIKey        int16
 	APIVersion    int16
 	CorrelationID int32
@@ -80,12 +81,20 @@ func ParseRequest(payload []byte) *Request {
 		}
 	}
 
-	topic, topicTruncated := firstRequestTopic(apiKey, apiVersion, frame, off)
+	var topic string
+	var topicTruncated, noReply bool
+	switch apiKey {
+	case APIProduce:
+		topic, topicTruncated, noReply = firstProduceTopic(apiVersion, frame, off)
+	case APIFetch:
+		topic, topicTruncated = firstFetchTopic(apiVersion, frame, off)
+	}
 	if topic == "" {
 		return nil
 	}
 	truncated = truncated || topicTruncated
 	return &Request{
+		NoReply:       noReply,
 		APIKey:        apiKey,
 		APIVersion:    apiVersion,
 		CorrelationID: correlationID,
@@ -212,51 +221,34 @@ func frameBody(payload []byte) ([]byte, bool, bool) {
 	return payload[kafkaFrameHeaderLen:end], truncated, true
 }
 
-func firstRequestTopic(apiKey int16, apiVersion int16, frame []byte, off int) (string, bool) {
-	switch apiKey {
-	case APIProduce:
-		return firstProduceTopic(apiVersion, frame, off)
-	case APIFetch:
-		return firstFetchTopic(apiVersion, frame, off)
-	case APIMetadata:
-		return firstTopicFromArray(frame, off)
-	default:
-		return "", false
-	}
-}
-
-func firstProduceTopic(apiVersion int16, frame []byte, off int) (string, bool) {
-	if apiVersion >= 9 {
-		return firstFlexibleProduceTopic(frame, off)
-	}
+func firstProduceTopic(apiVersion int16, frame []byte, off int) (string, bool, bool) {
 	truncated := false
 	if apiVersion >= 3 {
-		_, next, ok, t := readNullableString(frame, off, false)
-		truncated = truncated || t
-		if !ok {
-			return "", truncated
+		read := readNullableString
+		if apiVersion >= 9 {
+			read = readCompactNullableString
 		}
-		off = next
+		var ok bool
+		_, off, ok, truncated = read(frame, off, false)
+		if !ok {
+			return "", truncated, false
+		}
 	}
 	if off+6 > len(frame) {
-		return "", true
+		return "", true, false
 	}
+	noReply := binary.BigEndian.Uint16(frame[off:]) == 0
 	off += 6 // required_acks INT16 + timeout_ms INT32
+	if apiVersion >= 9 {
+		topic, t := firstFlexibleProduceTopic(frame, off)
+		return topic, truncated || t, noReply
+	}
 	topic, t := firstTopicFromArray(frame, off)
-	return topic, truncated || t
+	return topic, truncated || t, noReply
 }
 
 func firstFlexibleProduceTopic(frame []byte, off int) (string, bool) {
 	truncated := false
-	_, off, ok, t := readCompactNullableString(frame, off, truncated)
-	truncated = truncated || t
-	if !ok {
-		return "", truncated
-	}
-	if off+6 > len(frame) {
-		return "", true
-	}
-	off += 6 // required_acks INT16 + timeout_ms INT32
 	topicCount, off, ok, t := readCompactArrayLength(frame, off, truncated)
 	truncated = truncated || t
 	if !ok {

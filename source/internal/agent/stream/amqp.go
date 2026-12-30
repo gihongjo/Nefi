@@ -71,13 +71,13 @@ func (a *amqp) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 				return false
 			}
 			a.pending = append(a.pending, publish{m, *next, at})
-			*next++
+			(*next)++
 			m.Status = ""
 		}
 	case "ACK", "NACK":
-		if dir == a.client {
+		if dir == a.client { // consumer acknowledgements
 			return true
-		} // consumer acknowledgements
+		}
 		return a.confirm(m, at, out)
 	case "CHANNEL_CLOSE":
 		a.next.remove(ch)
@@ -85,6 +85,11 @@ func (a *amqp) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 	case "CONNECTION_CLOSE":
 		a.next = nil
 		a.pending = nil
+	}
+	if m.Error {
+		// A broker return/close is independently observable. It has no
+		// proven publish timestamp and must not pop a confirm.
+		return out.complete(amqpMessage(m), at, at)
 	}
 	if out.First.Operation == "" {
 		out.First = amqpMessage(m)

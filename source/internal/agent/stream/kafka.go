@@ -42,6 +42,12 @@ func (k *kafka) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 			}
 			if out.First.Operation == "" {
 				out.First = kafkaMessage(req, "", 0)
+				if req.NoReply {
+					out.First.Status = "OBSERVED"
+				}
+			}
+			if req.NoReply {
+				return true
 			}
 		}
 		return k.pending.put(id, kafkaCall{req, at})
