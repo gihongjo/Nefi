@@ -10,3 +10,9 @@ type TCPProof struct {
 	Present    bool
 	Ambiguous  bool
 }
+
+// TLSProof is local to one OpenSSL object binding. Ordinal counts successful
+// plaintext calls in both directions, not bytes or TCP sequence numbers.
+type TLSProof struct {
+	Binding, Ordinal uint64
+}

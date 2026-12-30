@@ -124,11 +124,11 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 	if len(ev.AdditionalResults) > 63 {
 		return nil
 	}
-	http := ev.Protocol == uint32(model.ProtoHTTP) && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
-	protocol := model.Protocol(ev.Protocol)
-	if uint32(protocol) != ev.Protocol {
+	if uint32(model.Protocol(ev.Protocol)) != ev.Protocol {
 		return nil
 	}
+	protocol := aggregator.ResultProtocol(ev)
+	http := protocol == model.ProtoHTTP && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
 	semantic := false
 	switch protocol {
 	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:

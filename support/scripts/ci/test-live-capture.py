@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_worker(kubectl, node, template, binary, count, burst, tcp):
+def test_worker(kubectl, node, template, binary, count, burst, tcp, fixture):
     agent = next(c for c in template["containers"] if c["name"] == "nefi-agent")
     # Do not copy agent arguments, credentials, environment or host networking.
     pod = {
@@ -37,6 +37,8 @@ def test_worker(kubectl, node, template, binary, count, burst, tcp):
     }
     if tcp:
         pod["spec"]["containers"][0]["env"].append({"name": "NEFI_TEST_TCP", "value": "1"})
+    if fixture:
+        pod["spec"]["containers"][0]["env"].append({"name": "NEFI_TEST_OPENSSL", "value": "1"})
     if burst:
         pod["spec"]["containers"][0]["env"].append({"name": "NEFI_TEST_BURST", "value": "1"})
     name = subprocess.check_output(
@@ -44,6 +46,9 @@ def test_worker(kubectl, node, template, binary, count, burst, tcp):
     ).decode().strip()
     try:
         subprocess.run(kubectl + ["wait", "--for=condition=Ready", name, "--timeout=45s"], check=True)
+        if fixture:
+            subprocess.run(kubectl + ["exec", "-i", name, "--", "sh", "-ec",
+                           "cat > /tmp/calls && chmod 700 /tmp/calls"], input=fixture, check=True)
         subprocess.run(kubectl + ["exec", "-i", name, "--", "sh", "-ec",
                        "gzip -d > /tmp/check && chmod 700 /tmp/check && touch /tmp/ready"],
                        input=binary, check=True)
@@ -52,6 +57,10 @@ def test_worker(kubectl, node, template, binary, count, burst, tcp):
         subprocess.run(kubectl + ["wait", "--for=jsonpath={.status.phase}=Succeeded",
                        name, "--timeout=10s"], check=True)
         cases = ["full", "partial", "full/body"]
+        if tcp:
+            cases.extend("full/protocols/" + p for p in ("postgresql", "mysql", "grpc", "kafka", "amqp"))
+        if fixture:
+            cases.append("full/openssl")
         if burst:
             cases.extend(["full/burst", "full/retry-capacity"])
         for case in cases:
@@ -66,11 +75,14 @@ def main():
     parser.add_argument("--context", required=True)
     parser.add_argument("--namespace", default="nefi")
     parser.add_argument("--count", type=int, choices=range(1, 6), default=1)
+    parser.add_argument("--openssl", action="store_true", help="build a local native C calling-convention fixture (requires --tcp)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--burst", action="store_true", help="exercise isolated ring saturation and recovery")
     mode.add_argument("--tcp", action="store_true", help="check TCP socket proof and both byte cursors")
     parser.add_argument("nodes", nargs="+")
     args = parser.parse_args()
+    if args.openssl and not args.tcp:
+        parser.error("--openssl requires --tcp")
     kubectl = ["kubectl", "--context", args.context, "-n", args.namespace]
     template = json.loads(subprocess.check_output(
         kubectl + ["get", "ds/nefi-agent", "-o", "jsonpath={.spec.template.spec}"]
@@ -89,7 +101,15 @@ def main():
                 subprocess.run(["go", "test", "-c", "-o", str(binary), "./source/internal/agent/ebpf"],
                                cwd=ROOT, env=dict(os.environ, GOARCH=arch, GOOS="linux", CGO_ENABLED="0"),
                                check=True)
-            test_worker(kubectl, node, template, gzip.compress(binary.read_bytes(), 1), args.count, args.burst, args.tcp)
+            fixture = None
+            if args.openssl:
+                if arch != subprocess.check_output(["go", "env", "GOHOSTARCH"], text=True).strip():
+                    raise RuntimeError("OpenSSL fixture requires native architecture")
+                calls = Path(tmp) / "calls"
+                subprocess.run([os.environ.get("CC", "cc"), "-O0", "-o", str(calls),
+                                "source/internal/agent/ebpf/testdata/openssl_calls.c"], cwd=ROOT, check=True)
+                fixture = calls.read_bytes()
+            test_worker(kubectl, node, template, gzip.compress(binary.read_bytes(), 1), args.count, args.burst, args.tcp, fixture)
 
 
 if __name__ == "__main__":

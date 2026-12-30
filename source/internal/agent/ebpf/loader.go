@@ -133,10 +133,19 @@ type EventRecord struct {
 	raw   ringbuf.Record
 	Event model.DataEvent
 	TCP   model.TCPProof
+	TLS   model.TLSProof
 }
 
 func (rec *EventRecord) decode(b []byte) error {
 	rec.TCP = model.TCPProof{}
+	rec.TLS = model.TLSProof{}
+	if len(b) >= 8 && binary.LittleEndian.Uint64(b) == 0xff4e454649000002 {
+		if len(b) < 24+64 || b[24+20] > 1 || b[24+21] != byte(model.ProtoTLS) {
+			return errors.New("invalid TLS envelope")
+		}
+		rec.TLS = model.TLSProof{Binding: binary.LittleEndian.Uint64(b[8:]), Ordinal: binary.LittleEndian.Uint64(b[16:])}
+		return decodeEvent(&rec.Event, b[24:])
+	}
 	if len(b) >= 8 && binary.LittleEndian.Uint64(b) == 0xff4e454649000001 {
 		if len(b) < 40+64 || b[40+20] > 1 {
 			return errors.New("invalid TCP envelope")

@@ -4,12 +4,47 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/gihongjo/nefi/internal/agent/stream"
 	"github.com/gihongjo/nefi/internal/model"
 )
+
+func liveOpenSSL(t *testing.T, l *Loader, ssl *SSLLoader) {
+	// A subtest runs in its own goroutine. sched_process_fork reports the
+	// calling TID, which need not be the parent test's locked thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := ssl.ReplaceAllowedPIDs([]uint32{uint32(os.Getpid()), uint32(syscall.Gettid())}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/tmp/calls"
+	if err := exec.Command(path).Run(); err != nil {
+		t.Fatal(err)
+	}
+	l.reader.SetDeadline(time.Now().Add(3 * time.Second))
+	var tr stream.Tracker
+	var rec EventRecord
+	var prev uint64
+	for i, n := range []uint64{1, 1, 1, 2, 3} {
+		if err := l.ReadInto(&rec); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if rec.TCP.Present || rec.Event.FD != 9 || rec.TLS.Binding == 0 || rec.TLS.Ordinal != n || (prev != rec.TLS.Binding) != (n == 1) {
+			t.Fatalf("wrong binding or order at %d", i)
+		}
+		prev = rec.TLS.Binding
+		_, got := tr.FeedTLS(&rec.Event, rec.TLS)
+		if got.First.Complete != (i == 4) {
+			t.Fatalf("unexpected TLS result at %d", i)
+		}
+	}
+}
 
 type exchange struct {
 	proto model.Protocol

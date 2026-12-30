@@ -198,7 +198,7 @@ func purgeSSLConnFDs(m *ciliumebpf.Map, pids map[uint32]struct{}) error {
 	}
 	iter := m.Iterate()
 	var key sslTraceSslConnKeyT
-	var fd uint32
+	var fd sslTraceSslBindingT
 	for iter.Next(&key, &fd) {
 		if _, ok := pids[key.Pid]; !ok {
 			continue

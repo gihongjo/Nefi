@@ -46,11 +46,19 @@ type sslTraceEventStatsT struct {
 	ArgsOther uint64
 }
 
+type sslTraceSslBindingT struct {
+	Generation uint64
+	Ordinal    uint64
+	Fd         uint32
+	Pad        uint32
+}
+
 type sslTraceSslBufArgsT struct {
-	Buf uint64
-	Ssl uint64
-	Fd  uint32
-	Pad uint32
+	Buf     uint64
+	Ssl     uint64
+	Binding uint64
+	Fd      uint32
+	Pad     uint32
 }
 
 type sslTraceSslConnKeyT struct {

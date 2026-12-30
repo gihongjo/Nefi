@@ -2,6 +2,14 @@
 // Non-sleepable syscall and uprobe programs each use one scratch slot per
 // CPU per collection. No pointer escapes the invocation. ringbuf_output
 // copies exactly the initialized prefix; reserve would require a constant.
+#ifdef TLS_ENVELOPE
+struct tls_record {
+	u64 magic;
+	u64 binding;
+	u64 ordinal;
+	struct data_event_t event;
+};
+#endif
 #ifdef TCP_ENVELOPE
 struct tcp_record {
 	u64 magic;
@@ -24,6 +32,8 @@ struct {
 	__type(key, u32);
 #ifdef TCP_ENVELOPE
 	__uint(value_size, sizeof(struct tcp_record));
+#elif defined(TLS_ENVELOPE)
+	__uint(value_size, sizeof(struct tls_record));
 #else
 	__uint(value_size, sizeof(struct data_event_t));
 #endif
@@ -34,6 +44,9 @@ static __always_inline struct data_event_t *begin_event(void)
 	u32 zero = 0;
 #ifdef TCP_ENVELOPE
 	struct tcp_record *rec = bpf_map_lookup_elem(&event_scratch, &zero);
+	return rec ? &rec->event : 0;
+#elif defined(TLS_ENVELOPE)
+	struct tls_record *rec = bpf_map_lookup_elem(&event_scratch, &zero);
 	return rec ? &rec->event : 0;
 #else
 	return bpf_map_lookup_elem(&event_scratch, &zero);

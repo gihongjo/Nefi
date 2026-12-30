@@ -1,5 +1,5 @@
 // Package stream owns bounded parsing state for one capture consumer.
-// Only validated TCP syscall segments can enter it; pointers into the ring
+// Only validated TCP segments or bound TLS plaintext calls can enter it; pointers into the ring
 // are borrowed for the duration of Feed.
 package stream
 
@@ -21,6 +21,7 @@ const (
 type key struct {
 	cookie uint64
 	epoch  uint32
+	fd     uint32 // nonzero only for TLS, whose binding has a separate namespace
 }
 
 type Tracker struct {
@@ -51,16 +52,14 @@ type session interface {
 type factory func(uint8) session
 
 var sessions = [256]factory{
-	model.ProtoHTTP:  orderedSession,
+	model.ProtoHTTP:  func(first uint8) session { return &ordered{request: first, isHTTP: true} },
 	model.ProtoHTTP2: http2Session,
-	model.ProtoRedis: orderedSession,
+	model.ProtoRedis: func(first uint8) session { return &ordered{request: first} },
 	model.ProtoPgSQL: postgresSession,
 	model.ProtoMySQL: mysqlSession,
 	model.ProtoKafka: kafkaSession,
 	model.ProtoAMQP:  amqpSession,
 }
-
-func orderedSession(first uint8) session { return &ordered{request: first} }
 
 func Supports(protocol model.Protocol) bool { return sessions[protocol] != nil }
 
@@ -89,6 +88,10 @@ func (t *Tracker) Feed(ev *model.DataEvent, p model.TCPProof) Result {
 		}
 		return Result{}
 	}
+	return t.parse(k, c, ev)
+}
+
+func (t *Tracker) parse(k key, c *connection, ev *model.DataEvent) Result {
 	before := c.retained()
 	var result Result
 	ok := c.feed(ev, &result)
@@ -108,7 +111,19 @@ func (t *Tracker) Feed(ev *model.DataEvent, p model.TCPProof) Result {
 // No socket pointers, PID/FD or endpoint guesses. Both cursors must agree:
 // even a missing request followed by a contiguous response breaks matching.
 func (t *Tracker) admit(ev *model.DataEvent, p model.TCPProof) (key, *connection) {
-	k := key{p.Cookie, p.Generation}
+	k := key{cookie: p.Cookie, epoch: p.Generation}
+	if !p.Present || p.Cookie == 0 || p.Ambiguous || p.Bytes == 0 ||
+		p.Bytes != ev.MsgSize || ev.Direction > 1 || p.Position[ev.Direction] > ^uint64(0)-uint64(p.Bytes) {
+		t.discard(k, t.conns[k])
+		t.Stats.Ambiguous++
+		return k, nil
+	}
+	next := p.Position
+	next[ev.Direction] += uint64(p.Bytes)
+	return k, t.advance(k, ev, ev.Protocol, p.Position, next)
+}
+
+func (t *Tracker) advance(k key, ev *model.DataEvent, protocol model.Protocol, pos, next [2]uint64) *connection {
 	now := ev.TimestampNs
 	if now >= t.nextSweep {
 		t.nextSweep = now + uint64(time.Second)
@@ -120,43 +135,37 @@ func (t *Tracker) admit(ev *model.DataEvent, p model.TCPProof) (key, *connection
 		}
 	}
 	c := t.conns[k]
-	if !p.Present || p.Cookie == 0 || p.Ambiguous || p.Bytes == 0 ||
-		p.Bytes != ev.MsgSize || ev.Direction > 1 || p.Position[ev.Direction] > ^uint64(0)-uint64(p.Bytes) {
-		t.discard(k, c)
-		t.Stats.Ambiguous++
-		return k, nil
-	}
 	if c != nil && c.expired(now) {
 		t.discard(k, c)
 		t.Stats.Expired++
-		return k, nil
+		return nil
 	}
-	if c != nil && (now < c.last || now-c.last >= ttl || c.protocol != ev.Protocol || c.position != p.Position) {
+	if c != nil && (now < c.last || now-c.last >= ttl || c.protocol != protocol || c.position != pos) {
 		t.discard(k, c)
 		t.Stats.Gap++
-		return k, nil
+		return nil
 	}
 	if c == nil {
-		if p.Position != [2]uint64{} {
+		if pos != [2]uint64{} {
 			t.Stats.Midstream++
-			return k, nil
+			return nil
 		}
 		if len(t.conns) >= maxConnections {
 			t.Stats.Limit++
-			return k, nil
+			return nil
 		}
 		if t.conns == nil {
 			t.conns = make(map[key]*connection)
 		}
-		s := newSession(ev.Protocol, ev.Direction)
+		s := newSession(protocol, ev.Direction)
 		if s == nil {
-			return k, nil
+			return nil
 		}
-		c = &connection{protocol: ev.Protocol, session: s}
+		c = &connection{protocol: protocol, session: s}
 		t.retained += c.retained()
 		t.conns[k] = c
 	}
-	c.position[ev.Direction] += uint64(p.Bytes)
+	c.position = next
 	c.last = now
-	return k, c
+	return c
 }

@@ -5,6 +5,26 @@ import (
 	"github.com/gihongjo/nefi/internal/model"
 )
 
+// ResultProtocol identifies the inner protocol of a completed TLS event.
+// The outer protocol stays TLS for accounting.
+func ResultProtocol(ev *nefiv1.TraceEvent) model.Protocol {
+	if ev.Protocol != uint32(model.ProtoTLS) {
+		return model.Protocol(ev.Protocol)
+	}
+	switch {
+	case ev.HttpMethod != "":
+		return model.ProtoHTTP
+	case ev.GrpcPath != "":
+		return model.ProtoHTTP2
+	}
+	for _, p := range []model.Protocol{model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL} {
+		if ev.SemanticProtocol == model.SemanticProtocolLabel(p) {
+			return p
+		}
+	}
+	return 0
+}
+
 // EachResult projects transaction metadata without duplicating stored
 // events, socket bytes, or capture counters. Never mutate the shared event.
 func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
@@ -19,13 +39,14 @@ func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
 			RemoteAddr: ev.RemoteAddr, RemoteIp: ev.RemoteIp, RemotePort: ev.RemotePort,
 			Protocol: ev.Protocol, Direction: ev.Direction, LatencyNs: r.LatencyNs,
 		}
-		switch model.Protocol(ev.Protocol) {
+		protocol := ResultProtocol(ev)
+		switch protocol {
 		case model.ProtoHTTP2:
 			v.GrpcPath, v.GrpcStatus, v.GrpcStreamId = r.Resource, r.StatusCode, r.GrpcStreamId
 		case model.ProtoHTTP:
 			v.HttpMethod, v.HttpPath, v.HttpStatus = r.Operation, r.Resource, r.StatusCode
 		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:
-			v.SemanticProtocol = model.SemanticProtocolLabel(model.Protocol(ev.Protocol))
+			v.SemanticProtocol = model.SemanticProtocolLabel(protocol)
 			v.SemanticOperation, v.SemanticResource = r.Operation, r.Resource
 			v.SemanticStatus, v.SemanticStatusCode = r.Status, r.StatusCode
 			v.SemanticResult = uint32(model.SemanticResultSuccess)

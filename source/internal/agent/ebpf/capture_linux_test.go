@@ -72,13 +72,19 @@ func liveCapture(t *testing.T, partial bool) {
 	grpc, err := NewGRPCLoader(l.EventsMap(), l.EventStatsMap(), nil)
 	must(err)
 	defer grpc.Close()
-	for name, prog := range map[string]*ciliumebpf.Program{
-		"sched_process_fork": ssl.objs.TpSchedProcessForkSsl,
-		"sched_process_exit": ssl.objs.TpSchedProcessExitSsl,
-	} {
-		lnk, err := link.Tracepoint("sched", name, prog, nil)
-		must(err)
-		defer lnk.Close()
+	testOpenSSL := tracking && os.Getenv("NEFI_TEST_OPENSSL") == "1"
+	if testOpenSSL {
+		// AttachOpenSSL already attaches both scheduler tracepoints.
+		must(ssl.AttachOpenSSL("/tmp/calls"))
+	} else {
+		for name, prog := range map[string]*ciliumebpf.Program{
+			"sched_process_fork": ssl.objs.TpSchedProcessForkSsl,
+			"sched_process_exit": ssl.objs.TpSchedProcessExitSsl,
+		} {
+			lnk, err := link.Tracepoint("sched", name, prog, nil)
+			must(err)
+			defer lnk.Close()
+		}
 	}
 	checkPID := func(pid uint32, allowed bool) {
 		t.Helper()
@@ -319,6 +325,9 @@ func liveCapture(t *testing.T, partial bool) {
 				}
 			}
 			t.Run("protocols", func(t *testing.T) { liveProtocols(t, l, listener) })
+			if testOpenSSL {
+				t.Run("openssl", func(t *testing.T) { liveOpenSSL(t, l, ssl) })
+			}
 		}
 	}
 }

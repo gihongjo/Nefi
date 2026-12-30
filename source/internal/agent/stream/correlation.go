@@ -33,13 +33,14 @@ type request struct {
 
 type ordered struct {
 	request uint8
+	isHTTP  bool
 	half    [2]half
 	pending []request
 	strings int
 }
 
 func (c *ordered) feed(ev *model.DataEvent, out *Result) bool {
-	if ev.Protocol == model.ProtoHTTP {
+	if c.isHTTP {
 		return c.http(ev, out)
 	}
 	return c.redis(ev, out)

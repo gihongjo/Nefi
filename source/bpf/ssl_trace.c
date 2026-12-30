@@ -103,6 +103,7 @@ _Static_assert(__builtin_offsetof(struct data_event_t, msg) == 64, "data_event_t
 struct ssl_buf_args_t {
 	u64 buf; // userspace buffer pointer saved at uprobe entry
 	u64 ssl;
+	u64 binding;
 	u32 fd;
 	u32 _pad;
 };
@@ -125,6 +126,13 @@ struct ssl_conn_key_t {
 	u32 pid;
 	u32 _pad;
 	u64 ssl;
+};
+
+struct ssl_binding_t {
+	u64 generation;
+	u64 ordinal;
+	u32 fd;
+	u32 _pad;
 };
 
 struct ssl_set_fd_args_t {
@@ -183,6 +191,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 4 * 1024 * 1024); // 4 MB placeholder
 } events SEC(".maps");
+#define TLS_ENVELOPE
 #include "include/nefi_ring.h"
 
 #include "include/nefi_stats.h"
@@ -242,7 +251,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 8192);
 	__type(key, struct ssl_conn_key_t);
-	__type(value, u32);
+	__type(value, struct ssl_binding_t);
 } ssl_conn_fds SEC(".maps");
 
 // TLS-private client endpoint cache. Unlike the main conn_info map, entries
@@ -359,15 +368,17 @@ static __always_inline void count_ssl(long ret)
 
 // ─── Emit helper ─────────────────────────────────────────────────
 
-static __always_inline u32 ssl_fd(u32 pid, u64 ssl)
+static __always_inline u32 ssl_fd(u32 pid, struct ssl_buf_args_t *a)
 {
 	struct ssl_conn_key_t key = {
 		.pid = pid,
-		.ssl = ssl,
+		.ssl = a->ssl,
 	};
-	u32 *fd = bpf_map_lookup_elem(&ssl_conn_fds, &key);
-	if (fd)
-		return *fd;
+	struct ssl_binding_t *binding = bpf_map_lookup_elem(&ssl_conn_fds, &key);
+	if (binding) {
+		a->binding = binding->generation;
+		return binding->fd;
+	}
 	if (is_allowed_pid(pid) && !is_inherited_allowed_pid(pid))
 		return 0;
 	struct ssl_pid_socket_t *socket = bpf_map_lookup_elem(&ssl_cgroup_child_sockets, &pid);
@@ -384,7 +395,8 @@ static __always_inline void cache_ssl_fd(u32 pid, u64 ssl, u32 fd)
 		.pid = pid,
 		.ssl = ssl,
 	};
-	bpf_map_update_elem(&ssl_conn_fds, &key, &fd, BPF_ANY);
+	struct ssl_binding_t binding = {.generation = bpf_ktime_get_ns(), .fd = fd};
+	bpf_map_update_elem(&ssl_conn_fds, &key, &binding, BPF_ANY);
 }
 
 static __always_inline void start_ssl_syscall_fd_discovery(u64 id, u32 fd)
@@ -425,7 +437,8 @@ static __always_inline void record_ssl_syscall_fd(u64 id, int fd)
 	}
 }
 
-static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction, u32 fd)
+static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction, u32 fd,
+					  struct ssl_buf_args_t *args)
 {
 	if (bytes <= 0)
 		return 0;
@@ -435,6 +448,22 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 	if (!is_allowed_target(pid))
 		return 0;
 
+	// An OpenSSL binding counts successful plaintext calls, not TCP bytes.
+	// Advance before output so a lost record breaks the next correlation.
+	u64 generation = 0, ordinal = 0;
+	if (args) {
+		struct ssl_conn_key_t key = {.pid = pid, .ssl = args->ssl};
+		struct ssl_binding_t *v = bpf_map_lookup_elem(&ssl_conn_fds, &key);
+		if (v && v->fd == fd) {
+			if (args->binding && args->binding != v->generation)
+				return 0;
+			generation = v->generation;
+			__sync_fetch_and_add(&v->ordinal, 1);
+			ordinal = v->ordinal;
+		} else if (args->binding) {
+			return 0;
+		}
+	}
 	struct data_event_t *event = begin_event();
 	if (!event) {
 		count_ssl(-1);
@@ -472,9 +501,21 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 	event->msg_type     = (direction == 0) ? MSG_REQUEST : MSG_RESPONSE;
 	bpf_get_current_comm(&event->comm, sizeof(event->comm));
 
-	bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)buf_addr);
+	if (bpf_probe_read_user(&event->msg, capture_size(bytes, MAX_MSG_SIZE), (void *)buf_addr))
+		return 0;
 
-	count_ssl(output_event(event));
+	if (generation) {
+		struct tls_record *rec = (void *)event - __builtin_offsetof(struct tls_record, event);
+		rec->magic = 0xff4e454649000002ULL;
+		rec->binding = generation;
+		rec->ordinal = ordinal;
+		u32 size = event->msg_size;
+		if (size > MAX_MSG_SIZE)
+			size = MAX_MSG_SIZE;
+		count_ssl(bpf_ringbuf_output(&events, rec, __builtin_offsetof(struct tls_record, event.msg) + size, 0));
+	} else {
+		count_ssl(output_event(event));
+	}
 	return 0;
 }
 
@@ -569,7 +610,7 @@ int uprobe_ssl_write_entry(struct pt_regs *ctx)
 	struct ssl_buf_args_t a = {};
 	a.buf = PT_REGS_PARM2(ctx);
 	a.ssl = PT_REGS_PARM1(ctx);
-	a.fd = ssl_fd(pid, a.ssl);
+	a.fd = ssl_fd(pid, &a);
 	start_ssl_syscall_fd_discovery(id, a.fd);
 	bpf_map_update_elem(&active_ssl_write_args, &id, &a, BPF_ANY);
 	return 0;
@@ -584,7 +625,7 @@ int uretprobe_ssl_write(struct pt_regs *ctx)
 	if (a && is_allowed_target(pid)) {
 		u32 fd = finish_ssl_syscall_fd_discovery(id, pid, a->ssl, a->fd);
 		if (fd > 2)
-			emit_ssl_event(a->buf, PT_REGS_RC(ctx), 0, fd);
+			emit_ssl_event(a->buf, (int)PT_REGS_RC(ctx), 0, fd, a);
 	} else {
 		bpf_map_delete_elem(&active_ssl_syscall_fds, &id);
 	}
@@ -609,7 +650,7 @@ int uprobe_ssl_read_entry(struct pt_regs *ctx)
 	struct ssl_buf_args_t a = {};
 	a.buf = PT_REGS_PARM2(ctx);
 	a.ssl = PT_REGS_PARM1(ctx);
-	a.fd = ssl_fd(pid, a.ssl);
+	a.fd = ssl_fd(pid, &a);
 	start_ssl_syscall_fd_discovery(id, a.fd);
 	bpf_map_update_elem(&active_ssl_read_args, &id, &a, BPF_ANY);
 	return 0;
@@ -624,7 +665,7 @@ int uretprobe_ssl_read(struct pt_regs *ctx)
 	if (a && is_allowed_target(pid)) {
 		u32 fd = finish_ssl_syscall_fd_discovery(id, pid, a->ssl, a->fd);
 		if (fd > 2)
-			emit_ssl_event(a->buf, PT_REGS_RC(ctx), 1, fd);
+			emit_ssl_event(a->buf, (int)PT_REGS_RC(ctx), 1, fd, a);
 	} else {
 		bpf_map_delete_elem(&active_ssl_syscall_fds, &id);
 	}
@@ -752,7 +793,7 @@ int uprobe_go_tls_write_entry(struct pt_regs *ctx)
 
 	u64 buf = GO_ARG1(ctx);
 	long len = (long)GO_ARG2(ctx);
-	emit_ssl_event(buf, len, 0, 0);
+	emit_ssl_event(buf, len, 0, 0, 0);
 	return 0;
 }
 
@@ -789,7 +830,7 @@ int uprobe_go_tls_read_ret(struct pt_regs *ctx)
 	u32 pid = id >> 32;
 	struct ssl_buf_args_t *a = bpf_map_lookup_elem(&active_go_tls_read_args, &id);
 	if (a && is_allowed_target(pid))
-		emit_ssl_event(a->buf, GO_RC0(ctx), 1, 0);
+		emit_ssl_event(a->buf, GO_RC0(ctx), 1, 0, 0);
 	bpf_map_delete_elem(&active_go_tls_read_args, &id);
 	return 0;
 }
