@@ -116,6 +116,7 @@ def run(args, cases):
                             "limits": {"cpu": f"{args.cpu}m", "memory": "256Mi"}},
                   env=[{"name": "NEFI_LOSS_ROLE", "value": "agent"},
                        {"name": "NEFI_LOSS_TCP", "value": "1" if getattr(args, "tcp", False) else "0"},
+                       {"name": "NEFI_LOSS_STREAM_MASK", "value": "1" if getattr(args, "compare_streams", False) else "0"},
                        {"name": "NEFI_LOSS_RING_MIB", "value": str(args.ring_mib)},
                        {"name": "NEFI_LOSS_BODY_MODE", "value": args.body_mode},
                       {"name": "NEFI_LOSS_CASES", "value": json.dumps(cases, separators=(",", ":"))}],
@@ -162,28 +163,33 @@ def compare_tcp(args):
     # introduced after the baseline, never replace its production code.
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        baseline = "cc9fb7315e2baf86d665f311b580e6e051b75288"
+        baseline = ("8a5c3271e9741593d459373fdb41eb9af202703d" if args.compare_streams
+                    else "cc9fb7315e2baf86d665f311b580e6e051b75288")
         sp.run(["git", "archive", "-o", tmp / "source.tar", baseline, "source", "go.work"],
                cwd=ROOT, check=True)
         sp.run(["tar", "-xf", tmp / "source.tar", "-C", tmp], check=True)
         for file in ("loss_diagnostic_linux_test.go", "loss_fixture_linux_test.go"):
             path = Path("source/cmd/nefi-agent") / file
             src = (ROOT / path).read_text()
-            src = src.replace('TrackTCP: os.Getenv("NEFI_LOSS_TCP") == "1"', "")
-            src = src.replace("parser.enrichCapture(e, pod.PodName, record.TCP)", "parser.enrich(e, pod.PodName)")
+            if not args.compare_streams:
+                src = src.replace('TrackTCP: os.Getenv("NEFI_LOSS_TCP") == "1"', "")
+                src = src.replace("parser.enrichCapture(e, pod.PodName, record.TCP)", "parser.enrich(e, pod.PodName)")
             (tmp / path).write_text(src)
         script = tmp / "support/scripts/ci/diagnose-capture.py"
         script.parent.mkdir(parents=True)
         shutil.copy(__file__, script)
         base = runpy.run_path(str(script))["run"]
-        order = ("base", "legacy", "tcp", "tcp", "legacy", "base")
+        modes = ("base", "legacy", "tcp")
+        if args.compare_streams:
+            modes = ("base", "legacy", "previous", "tcp")
         if args.reverse:
-            order = ("tcp", "legacy", "base", "base", "legacy", "tcp")
+            modes = modes[::-1]
+        order = modes + modes[::-1]
         cases = profiles("transactions", args.seconds) * 5 + profiles("long-transactions", 1) * 10
         for index, mode in enumerate(order):
-            args.tcp = mode == "tcp"
+            args.tcp = mode in ("tcp", "previous")
             args.profile = mode + str(index)
-            (base if mode == "base" else run)(args, cases)
+            (base if mode in ("base", "previous") else run)(args, cases)
 
 
 if __name__ == "__main__":
@@ -193,6 +199,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tcp", action="store_true", help="enable TCP tracking for transaction profiles")
     mode.add_argument("--compare-tcp", action="store_true", help="compare cc9fb73, checkout OFF and ON")
+    mode.add_argument("--compare-streams", action="store_true", help="compare Step 7 and checkout OFF/ON with all eight protocols enabled")
     parser.add_argument("--reverse", action="store_true", help="start with TCP instead of baseline")
     parser.add_argument("--cpu", type=int, choices=(0, 250, 500, 750, 1000), default=500, help="diagnostic CPU limit in millicores (0: omit limit)")
     parser.add_argument("--procs", type=int, choices=(1, 2), help="override diagnostic GOMAXPROCS")
@@ -204,9 +211,9 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=60)
     parser.add_argument("--repeat", type=int, choices=range(1, 21), default=1)
     args = parser.parse_args()
-    if args.compare_tcp:
+    if args.compare_tcp or args.compare_streams:
         if args.profile != "transactions" or args.repeat != 1 or args.seconds > 5:
-            parser.error("--compare-tcp requires --profile transactions --seconds 1..5 and no --repeat")
+            parser.error("comparison requires --profile transactions --seconds 1..5 and no --repeat")
         compare_tcp(args)
         sys.exit(0)
     if args.tcp and args.profile not in ("transactions", "long-transactions"):

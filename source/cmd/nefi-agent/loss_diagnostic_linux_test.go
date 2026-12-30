@@ -142,7 +142,10 @@ func TestLossDiagnostic(t *testing.T) {
 	defer loader.Close()
 	btf.FlushKernelSpec()
 	protocols := []model.Protocol{model.ProtoHTTP}
-	if cases[0].DNS {
+	if os.Getenv("NEFI_LOSS_STREAM_MASK") == "1" {
+		protocols = []model.Protocol{model.ProtoHTTP, model.ProtoHTTP2, model.ProtoRedis, model.ProtoDNS,
+			model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP}
+	} else if cases[0].DNS {
 		protocols = append(protocols, model.ProtoDNS)
 	}
 	requireOK(t, loader.ReplaceEnabledProtocols(protocols))

@@ -29,6 +29,9 @@ type Tracker struct {
 	nextSweep uint64
 	retained  int
 	Stats     Counters
+	// One synchronous consumer. Passing a local Result through the session
+	// interface otherwise allocates on every I/O, including partial frames.
+	scratch Result
 }
 
 type Counters struct {
@@ -93,8 +96,9 @@ func (t *Tracker) Feed(ev *model.DataEvent, p model.TCPProof) Result {
 
 func (t *Tracker) parse(k key, c *connection, ev *model.DataEvent) Result {
 	before := c.retained()
-	var result Result
-	ok := c.feed(ev, &result)
+	ok := c.feed(ev, &t.scratch)
+	result := t.scratch
+	t.scratch = Result{} // detach maps and overflow slices owned by the caller
 	t.retained += c.retained() - before
 	if !ok || t.retained > maxRetained {
 		if !ok {
