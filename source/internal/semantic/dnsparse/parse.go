@@ -21,6 +21,7 @@ type Message struct {
 	IsResponse   bool
 	QueryName    string
 	QType        uint16
+	QClass       uint16
 	QTypeName    string
 	RCode        uint8
 	RCodeName    string
@@ -66,6 +67,7 @@ func Parse(payload []byte) *Message {
 		IsResponse: flags&0x8000 != 0,
 		QueryName:  name,
 		QType:      qtype,
+		QClass:     binary.BigEndian.Uint16(payload[next+2 : next+4]),
 		QTypeName:  QTypeName(qtype),
 		RCode:      uint8(flags & 0x000f),
 		RCodeName:  RCodeName(uint8(flags & 0x000f)),

@@ -58,6 +58,7 @@ def test_worker(kubectl, node, template, binary, count, burst, tcp, fixture):
                        name, "--timeout=10s"], check=True)
         cases = ["full", "partial", "full/body"]
         if tcp:
+            cases.append("full/dns")
             cases.extend("full/protocols/" + p for p in ("postgresql", "mysql", "grpc", "kafka", "amqp"))
         if fixture:
             cases.append("full/openssl")

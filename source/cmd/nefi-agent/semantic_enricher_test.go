@@ -726,7 +726,7 @@ func TestSemanticEnricherCorrelationCachesAreBounded(t *testing.T) {
 	for i := 0; i < semanticDNSMaxEntries+16; i++ {
 		enricher.setDNS(
 			semanticDNSKey{podName: "pod", pid: uint32(i + 1), fd: 1, id: uint16(i), remoteIP: 1, remotePort: 53},
-			semanticDNSEntry{operation: "A", resource: "example.com", expiresAt: expiresAt},
+			semanticDNSEntry{expiresAt: expiresAt},
 		)
 	}
 	if len(enricher.dnsCache) > semanticDNSMaxEntries {

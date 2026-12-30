@@ -12,7 +12,6 @@ import (
 	"github.com/gihongjo/nefi/internal/model"
 	"github.com/gihongjo/nefi/internal/semantic/amqpparse"
 	"github.com/gihongjo/nefi/internal/semantic/cqlparse"
-	"github.com/gihongjo/nefi/internal/semantic/dnsparse"
 	"github.com/gihongjo/nefi/internal/semantic/grpcparse"
 	"github.com/gihongjo/nefi/internal/semantic/http2parse"
 	"github.com/gihongjo/nefi/internal/semantic/httpparse"
@@ -73,24 +72,6 @@ type semanticGRPCKey struct {
 type semanticGRPCEntry struct {
 	path      string
 	timestamp uint64
-	expiresAt time.Time
-}
-
-type semanticDNSKey struct {
-	podName    string
-	pid        uint32
-	fd         uint32
-	id         uint16
-	remoteIP   uint32
-	remoteAddr string
-	remotePort uint16
-}
-
-type semanticDNSEntry struct {
-	operation string
-	resource  string
-	timestamp uint64
-	direction uint8
 	expiresAt time.Time
 }
 
@@ -569,85 +550,6 @@ func (e *semanticEnricher) enrichGRPCHeader(ev *model.DataEvent, podName string)
 		}
 	}
 	return md
-}
-
-func (e *semanticEnricher) enrichDNS(ev *model.DataEvent, podName string) agentgrpc.EventMetadata {
-	parsed := dnsparse.Parse(ev.Payload())
-	if parsed == nil {
-		return agentgrpc.EventMetadata{}
-	}
-
-	operation := parsed.QTypeName
-	if operation == "" {
-		operation = "QUERY"
-	}
-	resource := parsed.QueryName
-	if resource == "" {
-		resource = "(unknown)"
-	}
-	md := agentgrpc.EventMetadata{
-		SemanticProtocol:   model.SemanticProtocolDNS,
-		SemanticOperation:  operation,
-		SemanticResource:   resource,
-		SemanticStatusCode: int32(parsed.RCode),
-		SemanticStatus:     parsed.RCodeName,
-		SemanticAttributes: dnsSemanticAttributes(parsed),
-		SemanticTruncated:  parsed.Truncated,
-	}
-
-	key := semanticDNSKey{
-		podName:    podName,
-		pid:        ev.PID,
-		fd:         ev.FD,
-		id:         parsed.ID,
-		remoteIP:   ev.RemoteIP,
-		remoteAddr: ev.RemoteAddressString(),
-		remotePort: ev.RemotePort,
-	}
-	if !parsed.IsResponse {
-		e.setDNS(key, semanticDNSEntry{
-			operation: operation,
-			resource:  resource,
-			timestamp: ev.TimestampNs,
-			direction: ev.Direction,
-			expiresAt: time.Now().Add(semanticCacheTTL),
-		})
-		return md
-	}
-
-	md.SemanticResult = model.SemanticResultSuccess
-	if parsed.RCode != 0 {
-		md.SemanticResult = model.SemanticResultError
-	}
-	if entry, ok := e.popDNSResponse(key, ev.Direction); ok {
-		if entry.operation != "" {
-			md.SemanticOperation = entry.operation
-		}
-		if entry.resource != "" {
-			md.SemanticResource = entry.resource
-		}
-		if entry.timestamp > 0 && ev.TimestampNs >= entry.timestamp {
-			md.LatencyNs = ev.TimestampNs - entry.timestamp
-		}
-	}
-	return md
-}
-
-func dnsSemanticAttributes(parsed *dnsparse.Message) map[string]string {
-	attrs := make(map[string]string, 3)
-	if parsed.QTypeName != "" {
-		attrs["qtype"] = parsed.QTypeName
-	}
-	if parsed.RCodeName != "" {
-		attrs["rcode"] = parsed.RCodeName
-	}
-	if parsed.Truncated {
-		attrs["truncated"] = "true"
-	}
-	if len(attrs) == 0 {
-		return nil
-	}
-	return attrs
 }
 
 func (e *semanticEnricher) enrichRedis(ev *model.DataEvent, podName string) agentgrpc.EventMetadata {
@@ -1897,20 +1799,6 @@ func (e *semanticEnricher) hpackParser(key semanticHpackKey) *http2parse.StreamP
 func (e *semanticEnricher) setHTTP(key semanticConnKey, entry semanticHTTPEntry) {
 	evictOneIfFull(e.httpCache, key, semanticHTTPMaxEntries)
 	e.httpCache[key] = entry
-}
-
-func (e *semanticEnricher) setDNS(key semanticDNSKey, entry semanticDNSEntry) {
-	evictOneIfFull(e.dnsCache, key, semanticDNSMaxEntries)
-	e.dnsCache[key] = entry
-}
-
-func (e *semanticEnricher) popDNSResponse(key semanticDNSKey, responseDirection uint8) (semanticDNSEntry, bool) {
-	entry, ok := e.dnsCache[key]
-	if !ok || entry.direction == responseDirection {
-		return semanticDNSEntry{}, false
-	}
-	delete(e.dnsCache, key)
-	return entry, true
 }
 
 func evictOneIfFull[K comparable, V any](cache map[K]V, key K, maxEntries int) {

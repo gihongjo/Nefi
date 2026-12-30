@@ -325,6 +325,7 @@ func liveCapture(t *testing.T, partial bool) {
 				}
 			}
 			t.Run("protocols", func(t *testing.T) { liveProtocols(t, l, listener) })
+			t.Run("dns", func(t *testing.T) { liveDNS(t, l) })
 			if testOpenSSL {
 				t.Run("openssl", func(t *testing.T) { liveOpenSSL(t, l, ssl) })
 			}
