@@ -59,7 +59,7 @@ def test_worker(kubectl, node, template, binary, count, burst, tcp, fixture):
         cases = ["full", "partial", "full/body"]
         if tcp:
             cases.append("full/dns")
-            cases.extend("full/protocols/" + p for p in ("postgresql", "mysql", "grpc", "kafka", "amqp", "nats"))
+            cases.extend("full/protocols/" + p for p in ("postgresql", "mysql", "grpc", "kafka", "amqp", "nats", "mongodb"))
         if fixture:
             cases.append("full/openssl")
         if burst:

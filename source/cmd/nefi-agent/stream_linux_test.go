@@ -16,6 +16,79 @@ type wireReplay struct {
 	ts    uint64
 }
 
+func TestTrackedMongo(t *testing.T) {
+	q := mongoSemanticOPMsgWithSequenceBeforeBody(7, 0, "insert", "orders", "private")
+	q2 := mongoSemanticOPMsgWithIDs(8, 0, "find", "users", "private")
+	r1 := mongoSemanticOPMsgResponse(10, 7, 0, 11000, "private")
+	r2 := mongoSemanticOPMsgResponse(11, 8, 1, 0, "private")
+	for i := 1; i < len(q); i++ {
+		w := wireReplay{proto: model.ProtoMongo}
+		w.send(0, q[:i])
+		w.send(0, q[i:], q2)
+		w.send(1, r2[:7])
+		md := w.send(1, r2[7:], r1)
+		if md.SemanticOperation != "FIND" || md.SemanticAttributes["collection"] != "users" || md.LatencyNs != 1 ||
+			len(md.Additional) != 1 || md.Additional[0].Operation != "INSERT" || md.Additional[0].StatusCode != 11000 || md.Additional[0].LatencyNs != 3 {
+			t.Fatalf("reverse Mongo replies at split %d: %+v", i, w.e.streams.Stats)
+		}
+	}
+	w := wireReplay{proto: model.ProtoMongo}
+	fire := bytes.Clone(q)
+	fire[16] = 2
+	if got := w.send(0, fire, fire); got.SemanticResult != model.SemanticResultObserved || len(got.Observations) != 1 {
+		t.Fatal("unacknowledged writes lost")
+	}
+	w.send(0, q)
+	if got := w.send(1, r1); got.SemanticResult != model.SemanticResultError {
+		t.Fatal("write without reply reserved request ID")
+	}
+}
+
+func TestMongoLegacyCommandVersusDocument(t *testing.T) {
+	for _, ns := range []string{"db.$cmd", "db._cmd", "db.users"} {
+		w := wireReplay{proto: model.ProtoMongo}
+		body := append(make([]byte, 4), ns...)
+		body = append(body, make([]byte, 9)...)
+		body = append(body, mongoSemanticBSONStringCommand("find", "users", "db", "")...)
+		w.send(0, mongoSemanticHeader(2004, 9, 0, body))
+		reply := make([]byte, 20)
+		reply[16] = 1
+		reply = append(reply, mongoSemanticBSONStatus(0, 13, "")...)
+		md := w.send(1, mongoSemanticHeader(1, 10, 9, reply))
+		if md.LatencyNs != 1 || (md.SemanticResult == model.SemanticResultError) != (ns == "db.$cmd") {
+			t.Fatal(ns, md)
+		}
+	}
+}
+
+func TestTrackedMongoInvalidatesAmbiguousReplies(t *testing.T) {
+	q := mongoSemanticOPMsg("find", "users", "")
+	r := mongoSemanticOPMsgResponse(3, 1, 1, 0, "")
+	for _, fault := range []string{"duplicate", "same direction", "gap", "other responseTo", "moreToCome", "malformed section"} {
+		w := wireReplay{proto: model.ProtoMongo}
+		w.send(0, q)
+		resp := bytes.Clone(r)
+		dir := uint8(1)
+		switch fault {
+		case "duplicate":
+			w.send(0, q)
+		case "same direction":
+			dir = 0
+		case "gap":
+			w.pos[0]++
+		case "other responseTo":
+			resp[8] = 2
+		case "moreToCome":
+			resp[16] = 2
+		case "malformed section":
+			resp[len(resp)-1] = 1
+		}
+		if w.send(dir, resp).SemanticResult != 0 || w.send(1, r).SemanticResult != 0 {
+			t.Fatal(fault)
+		}
+	}
+}
+
 func TestCoalescedObservations(t *testing.T) {
 	fire := kafkaSemanticProduceRequest(1, "orders")
 	fire[22], fire[23] = 0, 0

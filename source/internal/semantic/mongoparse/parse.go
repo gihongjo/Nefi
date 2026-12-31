@@ -2,6 +2,7 @@
 package mongoparse
 
 import (
+	"bytes"
 	"encoding/binary"
 )
 
@@ -47,6 +48,8 @@ type Message struct {
 	RequestID  int32
 	ResponseTo int32
 	IsResponse bool
+	Legacy     bool
+	NoReply    bool
 }
 
 // Parse returns command-level MongoDB metadata. It never exposes BSON documents,
@@ -134,7 +137,9 @@ func parseOPQuery(body []byte, truncated bool) *Message {
 		return newMessage("QUERY", db, collection, true)
 	}
 	off += 8 // numberToSkip + numberToReturn
-	if collection == "$cmd" {
+	// Sanitization turns '$' into '_'; only the original namespace may
+	// select the command decoder, never a collection named "_cmd".
+	if bytes.HasSuffix(body[4:next-1], []byte(".$cmd")) {
 		cmd, cmdDB, coll, ok, bsonTruncated := firstBSONCommand(body[off:])
 		if ok {
 			if cmdDB != "" {
@@ -142,6 +147,7 @@ func parseOPQuery(body []byte, truncated bool) *Message {
 			}
 			return newMessage(cmd, db, coll, truncated || t || bsonTruncated)
 		}
+		return nil
 	}
 	return newMessage("QUERY", db, collection, truncated || t)
 }

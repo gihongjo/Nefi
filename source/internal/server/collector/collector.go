@@ -150,6 +150,10 @@ func validObservations(ev *nefiv1.TraceEvent) bool {
 			if o.Operation != "PRODUCE" {
 				return false
 			}
+		case model.ProtoMongo:
+			if o.Operation != "INSERT" && o.Operation != "UPDATE" && o.Operation != "DELETE" && o.Operation != "BULKWRITE" {
+				return false
+			}
 		default:
 			return false
 		}
@@ -169,7 +173,7 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 	http := (protocol == model.ProtoHTTP || protocol == model.ProtoHTTP2) && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
 	semantic := false
 	switch protocol {
-	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS:
+	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS, model.ProtoMongo:
 		semantic = ev.SemanticProtocol == model.SemanticProtocolLabel(protocol) && model.IsCompletedSemanticResult(ev.SemanticResult)
 	}
 	grpc := protocol == model.ProtoHTTP2 && ev.GrpcStreamId != 0 && model.FilterGRPCPath(ev.GrpcPath) != "" && model.IsValidGRPCStatus(ev.GrpcStatus)
@@ -199,7 +203,11 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 				(r.Status == "ERROR" && r.StatusCode > 0 && (r.Operation == "REQUEST" || r.Operation == "MESSAGE" || r.Operation == "ERROR"))) {
 				return nil
 			}
-			if r.StatusCode < -1 || r.StatusCode > 65535 || (protocol == model.ProtoRedis || protocol == model.ProtoPgSQL) && (r.StatusCode < 0 || r.StatusCode > 1) {
+			if protocol == model.ProtoMongo {
+				if r.StatusCode == 0 && r.Status != "OK" || r.StatusCode != 0 && r.Status != "ERROR" {
+					return nil
+				}
+			} else if r.StatusCode < -1 || r.StatusCode > 65535 || (protocol == model.ProtoRedis || protocol == model.ProtoPgSQL) && (r.StatusCode < 0 || r.StatusCode > 1) {
 				return nil
 			}
 			r.Resource = model.FilterSemanticFieldValue(r.Resource)

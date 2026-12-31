@@ -29,6 +29,8 @@ func observationIsClientCommand(protocol, operation string) bool {
 		return operation == "PUBLISH"
 	case model.SemanticProtocolKafka:
 		return operation == "PRODUCE"
+	case model.SemanticProtocolMongoDB:
+		return true // OP_MSG moreToCome request
 	default:
 		return false
 	}

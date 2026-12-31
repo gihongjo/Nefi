@@ -69,7 +69,21 @@ func protocolCases() []exchange {
 	produce := kafka("\x00\x00\x00\x02\x00\x00\x00\x07\x00\x00\x00\x01\x00\x00\x00\x10\x00\x00\x00\x01\x00\x01t\x00\x00\x00\x00")
 	reply := kafka("\x00\x00\x00\x07\x00\x00\x00\x01\x00\x01t\x00\x00\x00\x01" + string(make([]byte, 14)))
 	method := func(body string) string { return "\x01\x00\x01" + kafka(body) + "\xce" }
+	mongo := func(id, reply uint32, doc string) string {
+		b := make([]byte, 21)
+		binary.LittleEndian.PutUint32(b, uint32(len(b)+len(doc)))
+		binary.LittleEndian.PutUint32(b[4:], id)
+		binary.LittleEndian.PutUint32(b[8:], reply)
+		binary.LittleEndian.PutUint32(b[12:], 2013)
+		return string(b) + doc
+	}
+	ping := mongo(1, 0, "\x0f\x00\x00\x00\x10ping\x00\x01\x00\x00\x00\x00")
+	pong := mongo(2, 1, "\x0d\x00\x00\x00\x10ok\x00\x01\x00\x00\x00\x00")
 	return []exchange{
+		{model.ProtoMongo, []wireStep{
+			{false, ping[:16], ""}, {false, ping[16:], ""},
+			{true, pong[:3], ""}, {true, pong[3:], "PING"},
+		}},
 		{model.ProtoNATS, []wireStep{
 			{true, "INFO {\"server_id\":\"local\",", ""},
 			{true, "\"proto\":1}\r\n", ""},
@@ -116,10 +130,15 @@ func protocolCases() []exchange {
 // Exercise both socket endpoints under a mixed mask, including every split
 // syscall, without ever printing a payload or using a real service.
 func liveProtocols(t *testing.T, l *Loader, ln net.Listener) {
-	if err := l.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP, model.ProtoRedis, model.ProtoHTTP2, model.ProtoDNS, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS}); err != nil {
+	cases := protocolCases()
+	protocols := []model.Protocol{model.ProtoHTTP, model.ProtoRedis, model.ProtoDNS}
+	for _, tc := range cases {
+		protocols = append(protocols, tc.proto)
+	}
+	if err := l.ReplaceEnabledProtocols(protocols); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range protocolCases() {
+	for _, tc := range cases {
 		t.Run(model.SemanticProtocolLabel(tc.proto), func(t *testing.T) {
 			client, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
 			if err != nil {
