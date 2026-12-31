@@ -1435,6 +1435,8 @@ int tp_raw_enter_write(struct trace_event_raw_sys_enter *ctx)
 	return enter_write(ctx);
 }
 
+// Also attached to writev, sendmsg and sendto exits. The syscall-specific
+// entry hook already saved the buffer layout; only the return value is used.
 SEC("tracepoint/syscalls/sys_exit_write")
 int tp_sys_exit_write(struct trace_event_raw_sys_exit *ctx)
 {
@@ -1480,6 +1482,7 @@ int tp_sys_enter_read(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
+// Also attached to readv, recvmsg and recvfrom exits.
 SEC("tracepoint/syscalls/sys_exit_read")
 int tp_sys_exit_read(struct trace_event_raw_sys_exit *ctx)
 {
@@ -1519,25 +1522,6 @@ int tp_sys_enter_sendto(struct trace_event_raw_sys_enter *ctx)
 	a.buf = ctx->args[1];
 	a.fd  = (u32)fd;
 	track_io_args(&active_send_args, id, &a);
-	return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_sendto")
-int tp_sys_exit_sendto(struct trace_event_raw_sys_exit *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct args_t *a = bpf_map_lookup_elem(&active_send_args, &id);
-	if (!a)
-		return 0;
-
-	if (is_allowed_target(pid)) {
-		long ret = ctx->ret;
-		if (ret > 0)
-			emit_event(a, ret, 0);
-	}
-
-	bpf_map_delete_elem(&active_send_args, &id);
 	return 0;
 }
 
@@ -1581,25 +1565,6 @@ int tp_sys_enter_sendmsg(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
-SEC("tracepoint/syscalls/sys_exit_sendmsg")
-int tp_sys_exit_sendmsg(struct trace_event_raw_sys_exit *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct args_t *a = bpf_map_lookup_elem(&active_send_args, &id);
-	if (!a)
-		return 0;
-
-	if (is_allowed_target(pid)) {
-		long ret = ctx->ret;
-		if (ret > 0)
-			emit_event(a, ret, 0);
-	}
-
-	bpf_map_delete_elem(&active_send_args, &id);
-	return 0;
-}
-
 // ─── recvfrom ───────────────────────────────────────────────────
 
 SEC("tracepoint/syscalls/sys_enter_recvfrom")
@@ -1620,25 +1585,6 @@ int tp_sys_enter_recvfrom(struct trace_event_raw_sys_enter *ctx)
 	a.buf = ctx->args[1];
 	a.fd  = (u32)fd;
 	track_io_args(&active_recv_args, id, &a);
-	return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_recvfrom")
-int tp_sys_exit_recvfrom(struct trace_event_raw_sys_exit *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct args_t *a = bpf_map_lookup_elem(&active_recv_args, &id);
-	if (!a)
-		return 0;
-
-	if (is_allowed_target(pid)) {
-		long ret = ctx->ret;
-		if (ret > 0)
-			emit_event(a, ret, 1);
-	}
-
-	bpf_map_delete_elem(&active_recv_args, &id);
 	return 0;
 }
 
@@ -1690,25 +1636,6 @@ int tp_sys_enter_recvmsg(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
-SEC("tracepoint/syscalls/sys_exit_recvmsg")
-int tp_sys_exit_recvmsg(struct trace_event_raw_sys_exit *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct args_t *a = bpf_map_lookup_elem(&active_recv_args, &id);
-	if (!a)
-		return 0;
-
-	if (is_allowed_target(pid)) {
-		long ret = ctx->ret;
-		if (ret > 0)
-			emit_event(a, ret, 1);
-	}
-
-	bpf_map_delete_elem(&active_recv_args, &id);
-	return 0;
-}
-
 // ─── writev ─────────────────────────────────────────────────────
 // Some clients use writev() for protocol header/body splits. If iovec[0] is
 // a 4-byte protocol header, emit_event reconstructs header+iovec[1] payload.
@@ -1738,25 +1665,6 @@ int tp_sys_enter_writev(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
-SEC("tracepoint/syscalls/sys_exit_writev")
-int tp_sys_exit_writev(struct trace_event_raw_sys_exit *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct args_t *a = bpf_map_lookup_elem(&active_send_args, &id);
-	if (!a)
-		return 0;
-
-	if (is_allowed_target(pid)) {
-		long ret = ctx->ret;
-		if (ret > 0)
-			emit_event(a, ret, 0);
-	}
-
-	bpf_map_delete_elem(&active_send_args, &id);
-	return 0;
-}
-
 // ─── readv ───────────────────────────────────────────────────────
 // Java NIO may use readv() (scatter-gather read) for socket I/O.
 // Apply the same 4-byte header split handling as writev().
@@ -1783,25 +1691,6 @@ int tp_sys_enter_readv(struct trace_event_raw_sys_enter *ctx)
 	if (!a.buf)
 		return 0;
 	track_io_args(&active_recv_args, id, &a);
-	return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_readv")
-int tp_sys_exit_readv(struct trace_event_raw_sys_exit *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct args_t *a = bpf_map_lookup_elem(&active_recv_args, &id);
-	if (!a)
-		return 0;
-
-	if (is_allowed_target(pid)) {
-		long ret = ctx->ret;
-		if (ret > 0)
-			emit_event(a, ret, 1);
-	}
-
-	bpf_map_delete_elem(&active_recv_args, &id);
 	return 0;
 }
 

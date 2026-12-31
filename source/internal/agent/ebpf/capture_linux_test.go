@@ -52,7 +52,7 @@ func liveCapture(t *testing.T, partial bool) {
 	var want []string
 	if partial {
 		// Force a load error in one optional program before any attachment.
-		spec.Programs["tp_sys_exit_sendmsg"].Instructions = nil
+		spec.Programs["tp_sys_enter_sendmsg"].Instructions = nil
 		want = []string{"sendmsg/recvmsg"}
 	}
 	tracking := os.Getenv("NEFI_TEST_TCP") == "1" && !partial

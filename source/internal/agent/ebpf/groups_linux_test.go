@@ -33,6 +33,17 @@ func TestCaptureCompatibilityMatrix(t *testing.T) {
 						hooks[hook] = true
 					}
 				}
+				if len(hooks) != 25 { // 24 active links + unused write variant
+					t.Fatalf("unexpected tracepoint coverage: %d", len(hooks))
+				}
+				for hook := range hooks {
+					if exit := sharedExit(hook); exit != "" {
+						if !hooks[exit] {
+							t.Fatalf("missing shared exit for %s", hook)
+						}
+						delete(hooks, hook)
+					}
+				}
 				for _, name := range tcpPrograms {
 					if p := spec.Programs[name]; p == nil || p.Type != ciliumebpf.Tracing {
 						t.Fatalf("missing tracing hook %s", name)

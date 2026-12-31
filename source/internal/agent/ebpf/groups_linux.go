@@ -45,6 +45,19 @@ func captureGroups(write string) []captureGroup {
 	return groups
 }
 
+// The entry hooks normalize arguments into the same two maps. All eight
+// exits read just ctx->ret, so use one verified program per direction.
+// Each tracepoint still gets its own link owned by its original group.
+func sharedExit(hook string) string {
+	switch hook {
+	case "syscalls/sys_exit_writev", "syscalls/sys_exit_sendmsg", "syscalls/sys_exit_sendto":
+		return "syscalls/sys_exit_write"
+	case "syscalls/sys_exit_readv", "syscalls/sys_exit_recvmsg", "syscalls/sys_exit_recvfrom":
+		return "syscalls/sys_exit_read"
+	}
+	return ""
+}
+
 // Separate verifier runs isolate failures before attach. MapReplacements
 // duplicates handles, not maps: every hook uses the very same filters,
 // pending syscall state, counters and ring buffer.
@@ -58,6 +71,9 @@ func (l *Loader) loadGroups(spec *ciliumebpf.CollectionSpec, write string, opts 
 		sub := *spec
 		sub.Programs = make(map[string]*ciliumebpf.ProgramSpec, len(g.hooks))
 		for _, hook := range g.hooks {
+			if sharedExit(hook) != "" {
+				continue
+			}
 			p := byHook[hook]
 			if p == nil {
 				return fmt.Errorf("missing embedded tracepoint %s", hook)
@@ -83,7 +99,11 @@ func (l *Loader) loadGroups(spec *ciliumebpf.CollectionSpec, write string, opts 
 		}
 		err = l.attachGroup(g, func(hook string) (io.Closer, error) {
 			category, name, _ := strings.Cut(hook, "/")
-			return link.Tracepoint(category, name, coll.Programs[byHook[hook].Name], nil)
+			owner := coll
+			if exit := sharedExit(hook); exit != "" {
+				hook, owner = exit, main
+			}
+			return link.Tracepoint(category, name, owner.Programs[byHook[hook].Name], nil)
 		})
 		if i != 0 {
 			// The links hold the programs alive after their FDs are closed.

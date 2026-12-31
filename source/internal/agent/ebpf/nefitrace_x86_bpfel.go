@@ -140,13 +140,7 @@ type nefiTraceProgramSpecs struct {
 	TpSysExitAccept    *ebpf.ProgramSpec `ebpf:"tp_sys_exit_accept"`
 	TpSysExitAccept4   *ebpf.ProgramSpec `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.ProgramSpec `ebpf:"tp_sys_exit_read"`
-	TpSysExitReadv     *ebpf.ProgramSpec `ebpf:"tp_sys_exit_readv"`
-	TpSysExitRecvfrom  *ebpf.ProgramSpec `ebpf:"tp_sys_exit_recvfrom"`
-	TpSysExitRecvmsg   *ebpf.ProgramSpec `ebpf:"tp_sys_exit_recvmsg"`
-	TpSysExitSendmsg   *ebpf.ProgramSpec `ebpf:"tp_sys_exit_sendmsg"`
-	TpSysExitSendto    *ebpf.ProgramSpec `ebpf:"tp_sys_exit_sendto"`
 	TpSysExitWrite     *ebpf.ProgramSpec `ebpf:"tp_sys_exit_write"`
-	TpSysExitWritev    *ebpf.ProgramSpec `ebpf:"tp_sys_exit_writev"`
 }
 
 // nefiTraceMapSpecs contains maps before they are loaded into the kernel.
@@ -262,13 +256,7 @@ type nefiTracePrograms struct {
 	TpSysExitAccept    *ebpf.Program `ebpf:"tp_sys_exit_accept"`
 	TpSysExitAccept4   *ebpf.Program `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.Program `ebpf:"tp_sys_exit_read"`
-	TpSysExitReadv     *ebpf.Program `ebpf:"tp_sys_exit_readv"`
-	TpSysExitRecvfrom  *ebpf.Program `ebpf:"tp_sys_exit_recvfrom"`
-	TpSysExitRecvmsg   *ebpf.Program `ebpf:"tp_sys_exit_recvmsg"`
-	TpSysExitSendmsg   *ebpf.Program `ebpf:"tp_sys_exit_sendmsg"`
-	TpSysExitSendto    *ebpf.Program `ebpf:"tp_sys_exit_sendto"`
 	TpSysExitWrite     *ebpf.Program `ebpf:"tp_sys_exit_write"`
-	TpSysExitWritev    *ebpf.Program `ebpf:"tp_sys_exit_writev"`
 }
 
 func (p *nefiTracePrograms) Close() error {
@@ -295,13 +283,7 @@ func (p *nefiTracePrograms) Close() error {
 		p.TpSysExitAccept,
 		p.TpSysExitAccept4,
 		p.TpSysExitRead,
-		p.TpSysExitReadv,
-		p.TpSysExitRecvfrom,
-		p.TpSysExitRecvmsg,
-		p.TpSysExitSendmsg,
-		p.TpSysExitSendto,
 		p.TpSysExitWrite,
-		p.TpSysExitWritev,
 	)
 }
 
