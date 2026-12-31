@@ -1308,7 +1308,8 @@ int tp_sys_enter_connect(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
-// accept4 enter: save sockaddr pointer for exit handler.
+// accept and accept4 share args[1] and the return FD. The loader attaches
+// this pair to both syscall tracepoints.
 SEC("tracepoint/syscalls/sys_enter_accept4")
 int tp_sys_enter_accept4(struct trace_event_raw_sys_enter *ctx)
 {
@@ -1345,52 +1346,6 @@ int tp_sys_exit_accept4(struct trace_event_raw_sys_exit *ctx)
 	bpf_map_update_elem(&socket_fds, &key, &val, BPF_ANY);
 
 	// Read remote addr written by kernel into the sockaddr output param.
-	struct accept_args_t *aa = bpf_map_lookup_elem(&active_accept_args, &id);
-	if (aa && aa->sockaddr_ptr) {
-		struct conn_info_t ci = {};
-		if (read_conn_info(aa->sockaddr_ptr, &ci))
-			bpf_map_update_elem(&conn_info, &key, &ci, BPF_ANY);
-	}
-	bpf_map_delete_elem(&active_accept_args, &id);
-	return 0;
-}
-
-// accept (legacy syscall) — some JVM versions use accept() instead of accept4()
-SEC("tracepoint/syscalls/sys_enter_accept")
-int tp_sys_enter_accept(struct trace_event_raw_sys_enter *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	if (!is_allowed_target(pid))
-		return 0;
-
-	struct accept_args_t a = {};
-	a.sockaddr_ptr = ctx->args[1];
-	bpf_map_update_elem(&active_accept_args, &id, &a, BPF_ANY);
-	return 0;
-}
-
-SEC("tracepoint/syscalls/sys_exit_accept")
-int tp_sys_exit_accept(struct trace_event_raw_sys_exit *ctx)
-{
-	long fd = ctx->ret;
-	u64 id  = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-
-	if (!is_allowed_target(pid)) {
-		bpf_map_delete_elem(&active_accept_args, &id);
-		return 0;
-	}
-
-	if (fd < 0) {
-		bpf_map_delete_elem(&active_accept_args, &id);
-		return 0;
-	}
-
-	u64 key = ((u64)pid << 32) | (u32)fd;
-	u8 val  = 1;
-	bpf_map_update_elem(&socket_fds, &key, &val, BPF_ANY);
-
 	struct accept_args_t *aa = bpf_map_lookup_elem(&active_accept_args, &id);
 	if (aa && aa->sockaddr_ptr) {
 		struct conn_info_t ci = {};

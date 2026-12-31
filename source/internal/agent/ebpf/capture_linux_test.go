@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	ciliumebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -124,6 +125,7 @@ func liveCapture(t *testing.T, partial bool) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	must(err)
 	defer listener.Close()
+	liveAccept(t, l, listener.(*net.TCPListener))
 	client, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
 	must(err)
 	defer client.Close()
@@ -335,6 +337,40 @@ func liveCapture(t *testing.T, partial bool) {
 			if paths := os.Getenv("NEFI_TEST_GOTLS"); paths != "" {
 				t.Run("gotls", func(t *testing.T) { liveGoTLS(t, l, ssl, paths) })
 			}
+		}
+	}
+}
+
+// Go normally uses accept4. Issue both syscalls directly so that a missing
+// legacy entry or exit cannot hide behind successful client-side capture.
+func liveAccept(t *testing.T, l *Loader, listener *net.TCPListener) {
+	t.Helper()
+	raw, err := listener.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []uintptr{unix.SYS_ACCEPT, unix.SYS_ACCEPT4} {
+		client, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		var peer unix.RawSockaddrInet4
+		length := uint32(unix.SizeofSockaddrInet4)
+		var accepted uintptr
+		var errno unix.Errno
+		err = raw.Control(func(fd uintptr) {
+			accepted, _, errno = unix.Syscall6(call, fd, uintptr(unsafe.Pointer(&peer)), uintptr(unsafe.Pointer(&length)), 0, 0, 0)
+		})
+		if err != nil || errno != 0 {
+			t.Fatalf("accept syscall %d: %v, %v", call, err, errno)
+		}
+		defer unix.Close(int(accepted))
+		key := uint64(os.Getpid())<<32 | uint64(accepted)
+		var info nefiTraceConnInfoT
+		if err := l.objs.ConnInfo.Lookup(key, &info); err != nil || info.RemoteIp != 0x7f000001 ||
+			int(info.RemotePort) != client.LocalAddr().(*net.TCPAddr).Port {
+			t.Fatalf("accept syscall %d: incorrect endpoint (%v)", call, err)
 		}
 	}
 }

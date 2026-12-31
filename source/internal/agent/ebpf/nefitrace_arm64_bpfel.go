@@ -127,7 +127,6 @@ type nefiTraceProgramSpecs struct {
 	TpRawEnterWrite    *ebpf.ProgramSpec `ebpf:"tp_raw_enter_write"`
 	TpSchedProcessExit *ebpf.ProgramSpec `ebpf:"tp_sched_process_exit"`
 	TpSchedProcessFork *ebpf.ProgramSpec `ebpf:"tp_sched_process_fork"`
-	TpSysEnterAccept   *ebpf.ProgramSpec `ebpf:"tp_sys_enter_accept"`
 	TpSysEnterAccept4  *ebpf.ProgramSpec `ebpf:"tp_sys_enter_accept4"`
 	TpSysEnterClose    *ebpf.ProgramSpec `ebpf:"tp_sys_enter_close"`
 	TpSysEnterConnect  *ebpf.ProgramSpec `ebpf:"tp_sys_enter_connect"`
@@ -139,7 +138,6 @@ type nefiTraceProgramSpecs struct {
 	TpSysEnterSendto   *ebpf.ProgramSpec `ebpf:"tp_sys_enter_sendto"`
 	TpSysEnterWrite    *ebpf.ProgramSpec `ebpf:"tp_sys_enter_write"`
 	TpSysEnterWritev   *ebpf.ProgramSpec `ebpf:"tp_sys_enter_writev"`
-	TpSysExitAccept    *ebpf.ProgramSpec `ebpf:"tp_sys_exit_accept"`
 	TpSysExitAccept4   *ebpf.ProgramSpec `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.ProgramSpec `ebpf:"tp_sys_exit_read"`
 	TpSysExitWrite     *ebpf.ProgramSpec `ebpf:"tp_sys_exit_write"`
@@ -251,7 +249,6 @@ type nefiTracePrograms struct {
 	TpRawEnterWrite    *ebpf.Program `ebpf:"tp_raw_enter_write"`
 	TpSchedProcessExit *ebpf.Program `ebpf:"tp_sched_process_exit"`
 	TpSchedProcessFork *ebpf.Program `ebpf:"tp_sched_process_fork"`
-	TpSysEnterAccept   *ebpf.Program `ebpf:"tp_sys_enter_accept"`
 	TpSysEnterAccept4  *ebpf.Program `ebpf:"tp_sys_enter_accept4"`
 	TpSysEnterClose    *ebpf.Program `ebpf:"tp_sys_enter_close"`
 	TpSysEnterConnect  *ebpf.Program `ebpf:"tp_sys_enter_connect"`
@@ -263,7 +260,6 @@ type nefiTracePrograms struct {
 	TpSysEnterSendto   *ebpf.Program `ebpf:"tp_sys_enter_sendto"`
 	TpSysEnterWrite    *ebpf.Program `ebpf:"tp_sys_enter_write"`
 	TpSysEnterWritev   *ebpf.Program `ebpf:"tp_sys_enter_writev"`
-	TpSysExitAccept    *ebpf.Program `ebpf:"tp_sys_exit_accept"`
 	TpSysExitAccept4   *ebpf.Program `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.Program `ebpf:"tp_sys_exit_read"`
 	TpSysExitWrite     *ebpf.Program `ebpf:"tp_sys_exit_write"`
@@ -286,7 +282,6 @@ func (p *nefiTracePrograms) Close() error {
 		p.TpRawEnterWrite,
 		p.TpSchedProcessExit,
 		p.TpSchedProcessFork,
-		p.TpSysEnterAccept,
 		p.TpSysEnterAccept4,
 		p.TpSysEnterClose,
 		p.TpSysEnterConnect,
@@ -298,7 +293,6 @@ func (p *nefiTracePrograms) Close() error {
 		p.TpSysEnterSendto,
 		p.TpSysEnterWrite,
 		p.TpSysEnterWritev,
-		p.TpSysExitAccept,
 		p.TpSysExitAccept4,
 		p.TpSysExitRead,
 		p.TpSysExitWrite,

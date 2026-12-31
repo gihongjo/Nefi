@@ -66,9 +66,9 @@ func TestCaptureCompatibilityMatrix(t *testing.T) {
 					t.Fatalf("unexpected tracepoint coverage: %d", len(hooks))
 				}
 				for hook := range hooks {
-					if exit := sharedExit(hook); exit != "" {
-						if !hooks[exit] {
-							t.Fatalf("missing shared exit for %s", hook)
+					if shared := sharedHook(hook); shared != "" {
+						if !hooks[shared] {
+							t.Fatalf("missing shared program for %s", hook)
 						}
 						delete(hooks, hook)
 					}
