@@ -248,7 +248,7 @@ struct {
 #include "include/nefi_tcp.h"
 #include "include/nefi_udp.h"
 
-static __always_inline void track_io_args(void *map, u64 id, struct args_t *args)
+static __always_inline void track_io_args(void *map, u64 id, const void *args)
 {
 	long err = bpf_map_update_elem(map, &id, args, BPF_ANY);
 	if (!err)
@@ -283,10 +283,11 @@ struct {
 	__type(value, struct conn_info_t);
 } conn_info SEC(".maps");
 
-// Saves sockaddr pointer from accept4/accept enter for use in exit.
+// Only blocked/in-flight accepts need a sockaddr pointer, not every socket.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 65536);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, u64);  // pid_tgid
 	__type(value, struct accept_args_t);
 } active_accept_args SEC(".maps");
@@ -1320,7 +1321,7 @@ int tp_sys_enter_accept4(struct trace_event_raw_sys_enter *ctx)
 
 	struct accept_args_t a = {};
 	a.sockaddr_ptr = ctx->args[1]; // struct sockaddr *addr (output param)
-	bpf_map_update_elem(&active_accept_args, &id, &a, BPF_ANY);
+	track_io_args(&active_accept_args, id, &a);
 	return 0;
 }
 
@@ -1347,11 +1348,11 @@ int tp_sys_exit_accept4(struct trace_event_raw_sys_exit *ctx)
 
 	// Read remote addr written by kernel into the sockaddr output param.
 	struct accept_args_t *aa = bpf_map_lookup_elem(&active_accept_args, &id);
-	if (aa && aa->sockaddr_ptr) {
-		struct conn_info_t ci = {};
-		if (read_conn_info(aa->sockaddr_ptr, &ci))
-			bpf_map_update_elem(&conn_info, &key, &ci, BPF_ANY);
-	}
+	struct conn_info_t ci = {};
+	if (aa && aa->sockaddr_ptr && read_conn_info(aa->sockaddr_ptr, &ci))
+		bpf_map_update_elem(&conn_info, &key, &ci, BPF_ANY);
+	else
+		bpf_map_delete_elem(&conn_info, &key); // never inherit an old FD's peer
 	bpf_map_delete_elem(&active_accept_args, &id);
 	return 0;
 }

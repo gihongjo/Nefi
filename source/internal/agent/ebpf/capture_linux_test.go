@@ -40,7 +40,7 @@ func liveCapture(t *testing.T, partial bool) {
 	}
 	spec, err := loadNefiTrace()
 	must(err)
-	for _, name := range []string{"active_send_args", "active_recv_args"} {
+	for _, name := range []string{"active_send_args", "active_recv_args", "active_accept_args"} {
 		m := spec.Maps[name]
 		if m == nil || m.MaxEntries != 65536 || m.Flags&unix.BPF_F_NO_PREALLOC == 0 {
 			t.Fatalf("unexpected in-flight map: %s", name)
@@ -125,7 +125,13 @@ func liveCapture(t *testing.T, partial bool) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	must(err)
 	defer listener.Close()
-	liveAccept(t, l, listener.(*net.TCPListener))
+	if partial {
+		m := l.objs.ActiveAcceptArgs
+		must(m.Put(uint64(0), nefiTraceAcceptArgsT{}))
+		liveAccept(t, l, listener.(*net.TCPListener), true)
+		must(m.Delete(uint64(0)))
+	}
+	liveAccept(t, l, listener.(*net.TCPListener), false)
 	client, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
 	must(err)
 	defer client.Close()
@@ -343,9 +349,13 @@ func liveCapture(t *testing.T, partial bool) {
 
 // Go normally uses accept4. Issue both syscalls directly so that a missing
 // legacy entry or exit cannot hide behind successful client-side capture.
-func liveAccept(t *testing.T, l *Loader, listener *net.TCPListener) {
+func liveAccept(t *testing.T, l *Loader, listener *net.TCPListener, saturated bool) {
 	t.Helper()
 	raw, err := listener.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := l.BPFStats()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,11 +377,30 @@ func liveAccept(t *testing.T, l *Loader, listener *net.TCPListener) {
 		}
 		defer unix.Close(int(accepted))
 		key := uint64(os.Getpid())<<32 | uint64(accepted)
+		var socket uint8
+		if err := l.objs.SocketFds.Lookup(key, &socket); err != nil || socket != 1 {
+			t.Fatalf("accept syscall %d: missing socket registration (%v)", call, err)
+		}
 		var info nefiTraceConnInfoT
-		if err := l.objs.ConnInfo.Lookup(key, &info); err != nil || info.RemoteIp != 0x7f000001 ||
+		err = l.objs.ConnInfo.Lookup(key, &info)
+		if saturated {
+			if !errors.Is(err, ciliumebpf.ErrKeyNotExist) {
+				t.Fatalf("accept syscall %d: unexpected peer on failed admission (%v)", call, err)
+			}
+			continue
+		}
+		if err != nil || info.RemoteIp != 0x7f000001 ||
 			int(info.RemotePort) != client.LocalAddr().(*net.TCPAddr).Port {
 			t.Fatalf("accept syscall %d: incorrect endpoint (%v)", call, err)
 		}
+	}
+	after, err := l.BPFStats()
+	want := before.ArgsFailures
+	if saturated {
+		want.Full += 2
+	}
+	if err != nil || after.ArgsFailures != want || after.IO != before.IO || after.Traffic != before.Traffic {
+		t.Fatalf("accept accounting: %v, failures=%+v want=%+v", err, after.ArgsFailures, want)
 	}
 }
 
