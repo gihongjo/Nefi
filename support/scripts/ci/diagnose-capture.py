@@ -31,6 +31,9 @@ def profiles(name, seconds):
         return [case(20000*seconds, seconds*1000, Light=True)]
     if name == "transactions":
         return [case(20000*seconds, seconds*1000, Light=True, Transactions=True)]
+    if name == "protocols":
+        # Two setup writes, then 450 rounds/s of eleven socket exchanges.
+        return [case(4+44*450*seconds, seconds*1000, size=0, Light=True, Protocols=True)]
     if name == "long-transactions":
         return [case(5000, size=4096, Light=True, Transactions=True)]
     if name == "large":
@@ -116,7 +119,8 @@ def run(args, cases):
                             "limits": {"cpu": f"{args.cpu}m", "memory": "256Mi"}},
                   env=[{"name": "NEFI_LOSS_ROLE", "value": "agent"},
                        {"name": "NEFI_LOSS_TCP", "value": "1" if getattr(args, "tcp", False) else "0"},
-                       {"name": "NEFI_LOSS_STREAM_MASK", "value": "1" if getattr(args, "compare_streams", False) else "0"},
+                       {"name": "NEFI_LOSS_STREAM_MASK", "value": "all" if getattr(args, "all_protocols", False)
+                        else "1" if getattr(args, "compare_streams", False) else "0"},
                        {"name": "NEFI_LOSS_RING_MIB", "value": str(args.ring_mib)},
                        {"name": "NEFI_LOSS_BODY_MODE", "value": args.body_mode},
                       {"name": "NEFI_LOSS_CASES", "value": json.dumps(cases, separators=(",", ":"))}],
@@ -145,6 +149,8 @@ def run(args, cases):
                 if line.startswith("LOSS "):
                     row = json.loads(line[5:])
                     row.update(Node=args.node, Kernel=node["kernelVersion"], CPUM=args.cpu, Profile=args.profile)
+                    if getattr(args, "all_protocols", False):
+                        row["ProtocolMask"] = 11
                     print(json.dumps(row, separators=(",", ":")), flush=True)
                     count += 1
                 elif line.strip() == "PASS":
@@ -168,9 +174,12 @@ def compare_tcp(args):
         sp.run(["git", "archive", "-o", tmp / "source.tar", baseline, "source", "go.work"],
                cwd=ROOT, check=True)
         sp.run(["tar", "-xf", tmp / "source.tar", "-C", tmp], check=True)
-        for file in ("loss_diagnostic_linux_test.go", "loss_fixture_linux_test.go"):
+        for file in ("loss_diagnostic_linux_test.go", "loss_fixture_linux_test.go",
+                     "loss_protocols_linux_test.go", "stream_pairs_linux_test.go"):
             path = Path("source/cmd/nefi-agent") / file
             src = (ROOT / path).read_text()
+            src = src.replace("record.UDPCookie == 0 && ", "")
+            src = src.replace("parser.enrichRecord(&record, pod.PodName)", "parser.enrichCapture(e, pod.PodName, record.TCP)")
             if not args.compare_streams:
                 src = src.replace('TrackTCP: os.Getenv("NEFI_LOSS_TCP") == "1"', "")
                 src = src.replace("parser.enrichCapture(e, pod.PodName, record.TCP)", "parser.enrich(e, pod.PodName)")
@@ -201,22 +210,30 @@ if __name__ == "__main__":
     mode.add_argument("--compare-tcp", action="store_true", help="compare cc9fb73, checkout OFF and ON")
     mode.add_argument("--compare-streams", action="store_true", help="compare Step 7 and checkout OFF/ON with all eight protocols enabled")
     parser.add_argument("--reverse", action="store_true", help="start with TCP instead of baseline")
+    parser.add_argument("--all-protocols", action="store_true",
+                        help="enable all eleven protocol filters for HTTP transaction profiles")
     parser.add_argument("--cpu", type=int, choices=(0, 250, 500, 750, 1000), default=500, help="diagnostic CPU limit in millicores (0: omit limit)")
     parser.add_argument("--procs", type=int, choices=(1, 2), help="override diagnostic GOMAXPROCS")
     parser.add_argument("--ring-mib", type=int, choices=(4, 8), default=0, help="override only the diagnostic ring")
     parser.add_argument("--body-mode", choices=("inline", "off", "on"), default="off")
     parser.add_argument("--profile", choices=("smoke", "rate", "ceiling", "steady", "large", "large-pause", "body", "mixed", "header-cpu", "split", "pause", "burst",
                                                "stages", "long-stages", "long-burst", "long-dns", "long-paced", "long-dns-paced", "transactions", "long-transactions",
-                                              "workload", "cpu", "boundary", "children"), default="smoke")
+                                              "workload", "cpu", "boundary", "children", "protocols"), default="smoke")
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=60)
     parser.add_argument("--repeat", type=int, choices=range(1, 21), default=1)
     args = parser.parse_args()
+    if args.profile == "protocols":
+        if not args.tcp:
+            parser.error("protocols requires --tcp")
+        args.all_protocols = True
+    elif args.all_protocols and (args.compare_tcp or args.compare_streams or args.profile not in ("transactions", "long-transactions")):
+        parser.error("--all-protocols requires a standalone transaction profile")
     if args.compare_tcp or args.compare_streams:
         if args.profile != "transactions" or args.repeat != 1 or args.seconds > 5:
             parser.error("comparison requires --profile transactions --seconds 1..5 and no --repeat")
         compare_tcp(args)
         sys.exit(0)
-    if args.tcp and args.profile not in ("transactions", "long-transactions"):
+    if args.tcp and args.profile not in ("transactions", "long-transactions", "protocols"):
         parser.error("--tcp requires a bidirectional transaction profile")
     if args.repeat > 5 and not args.profile.startswith("long-"):
         parser.error("more than five repeats are only supported for long-* burst profiles")

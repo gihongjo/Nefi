@@ -38,6 +38,7 @@ type lossCase struct {
 	Mixed                              bool
 	DNS                                bool
 	Transactions                       bool
+	Protocols                          bool
 }
 
 // Replace every tenth HTTP pair with a loopback UDP query. Its transaction
@@ -92,7 +93,11 @@ func TestLossSource(t *testing.T) {
 			timing.SourceCPUUS = sourceCPU(t, unix.RUSAGE_CHILDREN) - before
 		} else {
 			before := sourceCPU(t, unix.RUSAGE_SELF)
-			timing.ElapsedUS = generateTraffic(t, c, 0)
+			if c.Protocols {
+				timing.ElapsedUS = generateProtocols(t, c)
+			} else {
+				timing.ElapsedUS = generateTraffic(t, c, 0)
+			}
 			timing.SourceCPUUS = sourceCPU(t, unix.RUSAGE_SELF) - before
 		}
 		requireOK(t, out.Encode(timing))
@@ -286,13 +291,13 @@ func generateTraffic(t *testing.T, c lossCase, offset int) int64 {
 // Compare ordered event identifiers, not just message counts. Never log payloads.
 type receipt struct{ Count, Order, Bytes, Headers uint64 }
 
-func (r *receipt) add(timestamp uint64, direction, size uint32, method string) {
+func (r *receipt) add(timestamp uint64, direction, size uint32, method string, protocol uint32, latency uint64) {
 	r.Count++
 	r.Bytes += uint64(size)
 	if method != "" {
 		r.Headers++
 	}
-	r.Order = (r.Order ^ timestamp ^ (uint64(direction) << 63)) * 1099511628211
+	r.Order = (r.Order ^ timestamp ^ (uint64(direction) << 63) ^ (uint64(protocol) << 48) ^ latency) * 1099511628211
 }
 
 type diagnosticSink struct {
@@ -315,11 +320,11 @@ func (s *diagnosticSink) SendEvents(stream nefiv1.NefiCollector_SendEventsServer
 			(ev.HttpMethod != "GET" && ev.HttpMethod != "PUT" && ev.HttpMethod != "") || len(ev.Payload) != 0 {
 			return fmt.Errorf("unexpected synthetic event metadata")
 		}
-		if ev.MsgSize == uint32(len(dnsQuery)) && (ev.Protocol != uint32(model.ProtoDNS) ||
+		if ev.Protocol == uint32(model.ProtoDNS) && (ev.MsgSize != uint32(len(dnsQuery)) ||
 			ev.SemanticOperation != "A" || ev.SemanticResource != "fixture.test") {
 			return fmt.Errorf("incorrect DNS metadata")
 		}
-		got.add(ev.TimestampNs, ev.Direction, ev.MsgSize, ev.HttpMethod)
+		got.add(ev.TimestampNs, ev.Direction, ev.MsgSize, ev.HttpMethod, ev.Protocol, ev.LatencyNs)
 	}
 }
 

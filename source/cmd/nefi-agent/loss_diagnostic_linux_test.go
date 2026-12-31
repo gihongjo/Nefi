@@ -86,6 +86,7 @@ type lossReport struct {
 	HeapAllocBytes, PeakRSSKiB, MemoryCurrentBytes                         uint64
 	Procs                                                                  int
 	DNSRead, DNSFailed                                                     uint64
+	SetupFiltered                                                          uint64
 	Completed, Suppressed, Mismatched                                      uint64
 	SchedSamples, SchedOver1MS, PressureReads, GapPeakBytes                uint64
 	BackloggedGap, Decode                                                  latency
@@ -142,9 +143,12 @@ func TestLossDiagnostic(t *testing.T) {
 	defer loader.Close()
 	btf.FlushKernelSpec()
 	protocols := []model.Protocol{model.ProtoHTTP}
-	if os.Getenv("NEFI_LOSS_STREAM_MASK") == "1" {
+	if mask := os.Getenv("NEFI_LOSS_STREAM_MASK"); mask == "1" || mask == "all" {
 		protocols = []model.Protocol{model.ProtoHTTP, model.ProtoHTTP2, model.ProtoRedis, model.ProtoDNS,
 			model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP}
+		if mask == "all" {
+			protocols = append(protocols, model.ProtoNATS, model.ProtoMongo, model.ProtoCQL)
+		}
 	} else if cases[0].DNS {
 		protocols = append(protocols, model.ProtoDNS)
 	}
@@ -234,6 +238,10 @@ func runLossCase(t *testing.T, c lossCase, control net.Conn, loader *agentebpf.L
 	resolver := agentk8s.DiagnosticResolver(pids...)
 	policy := agentpolicy.New(agentpolicy.Config{})
 	parser := newSemanticEnricher()
+	var mix *protocolMix
+	if c.Protocols {
+		mix = newProtocolMix()
+	}
 	counters := new(agentmetrics.Counters)
 	var sender *agentgrpc.Sender
 	var expected receipt
@@ -331,8 +339,8 @@ readLoop:
 		}
 		e := &record.Event
 		dns := c.DNS && e.Protocol == model.ProtoDNS
-		if e.Direction > 1 || (dns && e.MsgSize != uint32(len(dnsQuery))) ||
-			(!dns && (e.Protocol != model.ProtoHTTP || int(e.MsgSize) != c.Size)) {
+		if !c.Protocols && (e.Direction > 1 || (dns && e.MsgSize != uint32(len(dnsQuery))) ||
+			(!dns && (e.Protocol != model.ProtoHTTP || int(e.MsgSize) != c.Size))) {
 			t.Fatal("unexpected captured event")
 		}
 		if c.Body && e.TimestampNs <= previousNS {
@@ -340,7 +348,9 @@ readLoop:
 		}
 		previousNS = e.TimestampNs
 		response := c.Transactions && e.Msg[0] == 'H'
-		if c.Body && e.Capture != model.CaptureInline {
+		if c.Protocols {
+			mix.checkEvent(t, r.Read-1, e, pid)
+		} else if c.Body && e.Capture != model.CaptureInline {
 			continuations++
 			if e.PID != pid || len(e.Payload()) != 0 ||
 				(r.BodyMode == "on") != (e.Capture == model.CaptureBodyID) {
@@ -406,7 +416,7 @@ readLoop:
 			continue
 		}
 		addr := e.RemoteAddressString()
-		if c.Missing || addr == "" {
+		if record.UDPCookie == 0 && (c.Missing || addr == "") {
 			if !c.Light {
 				tick = time.Now()
 			}
@@ -425,8 +435,10 @@ readLoop:
 		if !c.Light {
 			tick = time.Now()
 		}
-		md := parser.enrichCapture(e, pod.PodName, record.TCP)
-		if c.Transactions {
+		md := parser.enrichRecord(&record, pod.PodName)
+		if c.Protocols {
+			mix.checkResult(t, &r, md)
+		} else if c.Transactions {
 			if response && md.HTTPStatus == 204 && md.HTTPMethod == "GET" && md.LatencyNs > 0 {
 				want := strconv.Itoa(int((last[0]-1)/4)*2 + 10000000)
 				if md.HTTPPath != "/"+want {
@@ -456,6 +468,12 @@ readLoop:
 			r.Semantic.observe(uint64(time.Since(tick)))
 		}
 		if !shouldSendTraceEvent(e.Protocol, md) {
+			// AMQP preface + Confirm.Select changes state but has no
+			// application metadata. Both endpoints still count as real I/O.
+			if c.Protocols && (r.Read == 3 || r.Read == 4) && e.Protocol == model.ProtoAMQP {
+				r.SetupFiltered++
+				continue
+			}
 			r.Filtered++
 			continue
 		}
@@ -469,7 +487,7 @@ readLoop:
 			tick = time.Now()
 		}
 		sender.SendWithMetadata(e, pod.Namespace, pod.PodName, ns, name, kind, md)
-		expected.add(e.TimestampNs, uint32(e.Direction), e.MsgSize, md.HTTPMethod)
+		expected.add(e.TimestampNs, uint32(e.Direction), e.MsgSize, md.HTTPMethod, uint32(e.Protocol), md.LatencyNs)
 		if !c.Light {
 			r.Enqueue.observe(uint64(time.Since(tick)))
 			s := counters.Snapshot()
@@ -509,24 +527,28 @@ readLoop:
 	}
 	r.Submitted = after.MainEventsSubmitted - before.MainEventsSubmitted
 	r.Failed = after.MainRingbufReserveFailed - before.MainRingbufReserveFailed
-	for dir, v := range after.IO[model.ProtoHTTP] {
-		prev := before.IO[model.ProtoHTTP][dir]
-		attempts := uint64(c.Events / 2)
-		if c.DNS {
-			n := attempts / dnsStride
-			attempts -= n
-			a, b := after.IO[model.ProtoDNS][dir], before.IO[model.ProtoDNS][dir]
-			lost := a.Failed - b.Failed
-			r.DNSFailed += lost
-			if a.Submitted-b.Submitted+lost != n || a.Bytes-b.Bytes != n*uint64(len(dnsQuery)) ||
-				a.FailedBytes-b.FailedBytes != lost*uint64(len(dnsQuery)) {
-				t.Fatalf("unaccounted DNS I/O in direction %d", dir)
+	if c.Protocols {
+		mix.checkTotals(t, before, after, &r)
+	} else {
+		for dir, v := range after.IO[model.ProtoHTTP] {
+			prev := before.IO[model.ProtoHTTP][dir]
+			attempts := uint64(c.Events / 2)
+			if c.DNS {
+				n := attempts / dnsStride
+				attempts -= n
+				a, b := after.IO[model.ProtoDNS][dir], before.IO[model.ProtoDNS][dir]
+				lost := a.Failed - b.Failed
+				r.DNSFailed += lost
+				if a.Submitted-b.Submitted+lost != n || a.Bytes-b.Bytes != n*uint64(len(dnsQuery)) ||
+					a.FailedBytes-b.FailedBytes != lost*uint64(len(dnsQuery)) {
+					t.Fatalf("unaccounted DNS I/O in direction %d", dir)
+				}
 			}
-		}
-		failed := v.Failed - prev.Failed
-		if v.Submitted-prev.Submitted+failed != attempts || v.Bytes-prev.Bytes != attempts*uint64(c.Size) ||
-			v.FailedBytes-prev.FailedBytes != failed*uint64(c.Size) {
-			t.Fatalf("unaccounted HTTP I/O in direction %d", dir)
+			failed := v.Failed - prev.Failed
+			if v.Submitted-prev.Submitted+failed != attempts || v.Bytes-prev.Bytes != attempts*uint64(c.Size) ||
+				v.FailedBytes-prev.FailedBytes != failed*uint64(c.Size) {
+				t.Fatalf("unaccounted HTTP I/O in direction %d", dir)
+			}
 		}
 	}
 	if c.DNS && r.DNSRead+r.DNSFailed != uint64(c.Events/dnsStride) {
