@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -121,6 +122,10 @@ func protocolCases() []exchange {
 			{true, "\x00\x00\x00\x01\x00\x0bgrpc-status\x010", "gRPC"},
 			{false, "\x00\x00\x02\x01\x05\x00\x00\x00\x03\x82\x84", ""},
 			{true, "\x00\x00\x01\x01\x05\x00\x00\x00\x03\x88", "GET"},
+			{false, "\x00\x00\x02\x01\x05\x00\x00\x00\x05\x82\x84", ""},
+			{true, "\x00\x00\x01\x01\x04\x00\x00\x00\x05\x88", ""},
+			{true, "\x00\x40\x00\x00\x01\x00\x00\x00\x05" + strings.Repeat("a", 8192), ""},
+			{true, strings.Repeat("b", 8192), "GET"},
 		}},
 		{model.ProtoMySQL, []wireStep{
 			{true, my(0, "\x0a8.0\x00"+string(make([]byte, 32))), ""},
@@ -142,6 +147,7 @@ func protocolCases() []exchange {
 			{false, "\x00\x00\x00\x10\x00\x03\x00\x00user\x00a\x00\x00", ""},
 			{true, pg('Z', "I"), ""},
 			{false, q[:6], ""}, {false, q[6:], ""},
+			{true, pg('D', "\x00\x01\x00\x00\x40\x00"+strings.Repeat("x", 16384)), ""},
 			{true, done[:4], ""}, {true, done[4:] + pg('Z', "I"), "SELECT"},
 		}},
 	}

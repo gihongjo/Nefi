@@ -36,6 +36,13 @@ func (p *postgres) length(h []byte) int {
 	return int(binary.BigEndian.Uint32(h[1:])) + 1
 }
 
+func (p *postgres) headerOnly(h []byte, dir uint8) bool {
+	// DataRow has no transaction status. Never skip a request, error or
+	// CommandComplete, and reject lengths outside PostgreSQL's message limit.
+	return dir != p.client && len(p.pending) != 0 && h[0] == 'D' &&
+		p.length(h) >= 7 && p.length(h) <= 1<<30
+}
+
 func (p *postgres) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 	if dir == p.client {
 		return p.frontend(b, at, out)

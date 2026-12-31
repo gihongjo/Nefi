@@ -63,6 +63,11 @@ func (*h2Session) length(b []byte) int {
 	}
 	return 9 + int(b[0])<<16 + int(b[1])<<8 + int(b[2])
 }
+func (h *h2Session) headerOnly(b []byte, dir uint8) bool {
+	// DATA without padding. END_STREAM is evaluated at the actual frame end.
+	return h.prefaced && b[3] == 0 && b[4]&8 == 0 && h.headers[dir].id == 0 &&
+		h.calls.get(binary.BigEndian.Uint32(b[5:])&0x7fffffff) != nil
+}
 func (h *h2Session) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 	if string(b[:9]) == preface[:9] {
 		if h.prefaced || string(b) != preface {

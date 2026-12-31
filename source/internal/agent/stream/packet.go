@@ -11,6 +11,12 @@ type packetCodec interface {
 	retained() int
 }
 
+// A codec may explicitly accept just the header of a data-only frame.
+// Even then frame is called only after accounting for every byte on the wire.
+type headerOnlyCodec interface {
+	headerOnly(header []byte, dir uint8) bool
+}
+
 type packets struct {
 	packetCodec
 	header int
@@ -20,6 +26,7 @@ type packets struct {
 type partial struct {
 	buf   []byte
 	start uint64
+	left  int
 }
 
 func (p *packets) retained() int {
@@ -28,9 +35,7 @@ func (p *packets) retained() int {
 
 func (p *packets) feed(ev *model.DataEvent, out *Result) bool {
 	b := ev.Payload()
-	if len(b) != int(ev.MsgSize) {
-		return false
-	}
+	missing := int(ev.MsgSize) - len(b)
 	d := &p.dirs[ev.Direction]
 	for i := 0; len(b) > 0; i++ {
 		if i >= maxFrames {
@@ -46,17 +51,40 @@ func (p *packets) feed(ev *model.DataEvent, out *Result) bool {
 				d.buf = append(d.buf, b[:n]...)
 				b = b[n:]
 				if len(d.buf) < p.header {
-					return true
+					return missing == 0
 				}
 			}
 			head = d.buf
 		}
 		size := p.length(head[:p.header])
-		if size < p.header || size > maxFragment || size < len(d.buf) {
+		if size < p.header || size < len(d.buf) {
 			return false
 		}
 		var frame []byte
-		if len(d.buf) > 0 || len(b) < size {
+		if d.left != 0 || size > maxFragment || missing != 0 && size > len(d.buf)+len(b) {
+			if d.left == 0 {
+				codec, ok := p.packetCodec.(headerOnlyCodec)
+				if !ok || !codec.headerOnly(head[:p.header], ev.Direction) {
+					return false
+				}
+				d.left = size - len(d.buf)
+			}
+			n := min(d.left, len(b))
+			b, d.left = b[n:], d.left-n
+			if len(b) == 0 {
+				if missing > d.left {
+					return false // the omission may hide the next frame
+				}
+				d.left, missing = d.left-missing, 0
+			}
+			if d.left != 0 {
+				if len(d.buf) != p.header {
+					d.buf = append([]byte(nil), head[:p.header]...)
+				}
+				return true
+			}
+			frame, d.buf = head[:p.header], nil
+		} else if len(d.buf) > 0 || len(b) < size {
 			n := min(size-len(d.buf), len(b))
 			d.buf = append(d.buf, b[:n]...)
 			b = b[n:]
@@ -71,7 +99,7 @@ func (p *packets) feed(ev *model.DataEvent, out *Result) bool {
 			return false
 		}
 	}
-	return true
+	return missing == 0
 }
 
 // Bounded tables use slices: no connection-specific maps to retain after
