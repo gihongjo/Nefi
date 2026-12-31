@@ -242,7 +242,8 @@ func summarizeLongString(body []byte, truncated bool) (*querySummary, bool) {
 }
 
 func inferCQLTarget(query []byte) (string, string, bool) {
-	tokens := cqlTokens(query, 96)
+	var buf [16]string
+	tokens := cqlTokens(query, buf[:0], 96)
 	if len(tokens) == 0 {
 		return "", "", false
 	}
@@ -330,8 +331,7 @@ func isCQLStopKeyword(token string) bool {
 	}
 }
 
-func cqlTokens(query []byte, maxTokens int) []string {
-	tokens := make([]string, 0, 16)
+func cqlTokens(query []byte, tokens []string, maxTokens int) []string {
 	for i := 0; i < len(query) && len(tokens) < maxTokens; {
 		c := query[i]
 		switch {

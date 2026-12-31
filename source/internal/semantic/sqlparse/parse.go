@@ -38,7 +38,7 @@ func Summarize(query []byte, truncated bool) *Summary {
 		return nil
 	}
 	sum := sha256.Sum256(normalized)
-	fingerprint := hex.EncodeToString(sum[:])[:fingerprintHexLength]
+	fingerprint := hex.EncodeToString(sum[:fingerprintHexLength/2])
 	table, tableTruncated := inferSQLTable(query)
 	return &Summary{
 		Operation:   operationFromSQL(query),
@@ -238,7 +238,8 @@ func isDigit(c byte) bool {
 }
 
 func inferSQLTable(query []byte) (string, bool) {
-	tokens := sqlTokens(query, 96)
+	var buf [16]string
+	tokens := sqlTokens(query, buf[:0], 96)
 	if len(tokens) == 0 {
 		return "", false
 	}
@@ -326,8 +327,7 @@ func isSQLStopKeyword(token string) bool {
 	}
 }
 
-func sqlTokens(query []byte, maxTokens int) []string {
-	tokens := make([]string, 0, 16)
+func sqlTokens(query []byte, tokens []string, maxTokens int) []string {
 	for i := 0; i < len(query) && len(tokens) < maxTokens; {
 		c := query[i]
 		switch {
