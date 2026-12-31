@@ -140,7 +140,31 @@ func (p *StreamParser) invalidate() ([]StreamMessage, bool) {
 	return nil, false
 }
 
+// Validate the entire INFO/CONNECT object, including spaces in strings.
+// Go 1.27's json.Valid can make its argument escape. Keep that cost local to
+// setup, and clear the temporary copy since CONNECT can contain credentials.
+func validSetupObject(data []byte) bool {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		return false
+	}
+	object := bytes.Clone(data)
+	valid := json.Valid(object)
+	clear(object)
+	return valid
+}
+
 func parseStreamHeader(line []byte) (*Message, uint64, uint64, bool, bool) {
+	if len(line) > 0 {
+		switch line[0] {
+		case 'I', 'i', 'C', 'c':
+			end := bytes.IndexAny(line, " \t")
+			if end < 0 || !(bytes.EqualFold(line[:end], []byte("INFO")) || bytes.EqualFold(line[:end], []byte("CONNECT"))) {
+				return nil, 0, 0, false, false
+			}
+			return nil, 0, 0, false, validSetupObject(line[end:])
+		}
+	}
 	fields := strings.Fields(string(line))
 	if len(fields) == 0 {
 		return nil, 0, 0, false, false
@@ -148,7 +172,7 @@ func parseStreamHeader(line []byte) (*Message, uint64, uint64, bool, bool) {
 	command := strings.ToUpper(fields[0])
 	switch command {
 	case "PUB", "MSG":
-		msg := parseLine(line, false)
+		msg := parseFields(command, fields, false)
 		if msg == nil {
 			return nil, 0, 0, false, false
 		}
@@ -179,7 +203,7 @@ func parseStreamHeader(line []byte) (*Message, uint64, uint64, bool, bool) {
 		}
 		return subjectMessage(operation, fields[1], "", reply, false), totalSize, headerSize, true, true
 	case "SUB", "-ERR":
-		msg := parseLine(line, false)
+		msg := parseFields(command, fields, false)
 		return msg, 0, 0, false, msg != nil
 	case "UNSUB":
 		if len(fields) == 2 {
@@ -191,11 +215,6 @@ func parseStreamHeader(line []byte) (*Message, uint64, uint64, bool, bool) {
 		}
 	case "PING", "PONG", "+OK":
 		return nil, 0, 0, false, len(fields) == 1
-	case "INFO", "CONNECT":
-		if start := bytes.IndexAny(line, " \t"); start >= 0 {
-			data := bytes.TrimSpace(line[start:])
-			return nil, 0, 0, false, len(data) > 0 && data[0] == '{' && json.Valid(data)
-		}
 	}
 	return nil, 0, 0, false, false
 }

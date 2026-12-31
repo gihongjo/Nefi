@@ -55,7 +55,11 @@ func parseLine(line []byte, truncated bool) *Message {
 	if len(fields) == 0 {
 		return nil
 	}
-	switch strings.ToUpper(fields[0]) {
+	return parseFields(strings.ToUpper(fields[0]), fields, truncated)
+}
+
+func parseFields(command string, fields []string, truncated bool) *Message {
+	switch command {
 	case "PUB":
 		if len(fields) != 3 && len(fields) != 4 {
 			return nil

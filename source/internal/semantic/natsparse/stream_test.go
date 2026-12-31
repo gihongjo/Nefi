@@ -198,6 +198,51 @@ func TestStreamHeaderBudgetAndStatusReset(t *testing.T) {
 	}
 }
 
+func TestStreamSetupObjectBoundaries(t *testing.T) {
+	for _, input := range []string{
+		"INFO\t {\"urls\":[\"a b\", \"c\"]}\t\r\n",
+		"connect  {\"nested\":{\"name\":\"a b\"}}\r\n",
+	} {
+		wire := append([]byte(input), streamPUB("next", "")...)
+		for i := 0; i <= len(input); i++ {
+			var p StreamParser
+			a, ok := p.Feed(wire[:i], 1, false)
+			b, valid := p.Feed(wire[i:], 2, false)
+			if !ok || !valid || len(a) != 0 || len(b) != 1 || b[0].Message.Subject != "next" || p.line != [MaxStreamControlLine]byte{} {
+				t.Fatalf("invalid control framing or retained data at split %d", i)
+			}
+		}
+	}
+	for _, input := range []string{"INFO {} trailing", "CONNECT {\"x\":}", "INFO {} {}", "CONNECT {", "INFO null"} {
+		var p StreamParser
+		if out, ok := p.Feed([]byte(input+"\r\nPUB fake 0\r\n\r\n"), 1, false); ok || len(out) != 0 {
+			t.Fatal("invalid control object accepted")
+		}
+	}
+}
+
+func BenchmarkStreamReuse(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		wire []byte
+		want int
+	}{
+		{"setup", []byte("INFO {\"urls\":[\"a\", \"b\"], \"proto\":1}\r\nCONNECT {\"verbose\":false}\r\n"), 0},
+		{"publish", streamPUB("tenant.events", "body"), 1},
+		{"headers", streamHeaderFrame("HMSG s id", "NATS/1.0\r\nX: value\r\n\r\n", ""), 1},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var parser StreamParser
+			b.ReportAllocs()
+			for b.Loop() {
+				if out, ok := parser.Feed(tc.wire, 1, false); !ok || len(out) != tc.want {
+					b.Fatal("invalid framing")
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkStreamHeaderFraming(b *testing.B) {
 	for _, size := range []int{64, MaxStreamHeaderBytes} {
 		b.Run(strconv.Itoa(size), func(b *testing.B) {
