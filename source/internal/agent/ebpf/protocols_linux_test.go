@@ -127,6 +127,16 @@ func protocolCases() []exchange {
 			{false, my(1, string(make([]byte, 32))), ""},
 			{true, my(2, ok[4:]), ""},
 			{false, cmd[:4], ""}, {false, cmd[4:], ""}, {true, ok[:4], ""}, {true, ok[4:], "UPDATE"},
+			{false, my(0, "\x03CALL report()"), ""},
+			{true, my(1, "\x00\x00\x00\x0a\x00\x00\x00"), ""},
+			{true, my(2, ok[4:]), "CALL"},
+		}},
+		{model.ProtoRedis, []wireStep{
+			{false, "*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n", ""},
+			{true, "%1\r\n+proto\r\n:3\r\n", "HELLO"},
+			{false, "*1\r\n$4\r\nPING\r\n", ""},
+			{true, ">2\r\n+invalidate\r\n_\r\n|1\r\n+ttl\r\n", ""},
+			{true, ":20\r\n+PONG\r\n", "PING"},
 		}},
 		{model.ProtoPgSQL, []wireStep{
 			{false, "\x00\x00\x00\x10\x00\x03\x00\x00user\x00a\x00\x00", ""},
@@ -141,7 +151,7 @@ func protocolCases() []exchange {
 // syscall, without ever printing a payload or using a real service.
 func liveProtocols(t *testing.T, l *Loader, ln net.Listener) {
 	cases := protocolCases()
-	protocols := []model.Protocol{model.ProtoHTTP, model.ProtoRedis, model.ProtoDNS}
+	protocols := []model.Protocol{model.ProtoHTTP, model.ProtoDNS}
 	for _, tc := range cases {
 		protocols = append(protocols, tc.proto)
 	}

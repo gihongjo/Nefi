@@ -139,14 +139,7 @@ func (m *mysql) response(body []byte, at uint64, out *Result) bool {
 		if body[0] != 0xfe {
 			return true
 		}
-		if m.noEOF {
-			if !mysqlOK(body) {
-				return false
-			}
-		} else if !mysqlEOF(body) {
-			return false
-		}
-		return m.finish(out, "OK", 0)
+		return m.resultEnd(body, !m.noEOF, out)
 	}
 	if q.command == "COM_STMT_PREPARE" {
 		if len(body) < 12 || body[0] != 0 {
@@ -165,8 +158,8 @@ func (m *mysql) response(body []byte, at uint64, out *Result) bool {
 		q.columns = m.definitions(int(body[0]))
 		q.rows = true
 		return true
-	} else if !mysqlOK(body) {
-		return false
+	} else {
+		return m.resultEnd(body, false, out)
 	}
 	return m.finish(out, "OK", 0)
 }
@@ -178,14 +171,38 @@ func (m *mysql) definitions(count int) int {
 	return count
 }
 func mysqlEOF(b []byte) bool {
-	return len(b) == 5 && b[0] == 0xfe && b[3]&8 == 0
+	return len(b) == 5 && b[0] == 0xfe
 }
-func mysqlOK(b []byte) bool {
-	// Skip affected rows and last insert id; reject multi-result responses.
+
+// SERVER_MORE_RESULTS_EXISTS continues the same command and packet sequence.
+// Only the final terminator (or a later ERR) resolves the transaction.
+func (m *mysql) resultEnd(body []byte, eof bool, out *Result) bool {
+	var flags byte
+	if eof {
+		if !mysqlEOF(body) {
+			return false
+		}
+		flags = body[3]
+	} else {
+		var ok bool
+		flags, ok = mysqlOKFlags(body)
+		if !ok {
+			return false
+		}
+	}
+	if flags&8 != 0 {
+		m.query.rows = false
+		return true
+	}
+	return m.finish(out, "OK", 0)
+}
+
+func mysqlOKFlags(b []byte) (byte, bool) {
+	// Skip affected rows and last insert id.
 	b = b[1:]
 	for range 2 {
 		if len(b) == 0 {
-			return false
+			return 0, false
 		}
 		n := 1
 		switch b[0] {
@@ -196,14 +213,17 @@ func mysqlOK(b []byte) bool {
 		case 0xfe:
 			n = 9
 		case 0xfb, 0xff:
-			return false
+			return 0, false
 		}
 		if len(b) < n {
-			return false
+			return 0, false
 		}
 		b = b[n:]
 	}
-	return len(b) >= 4 && b[0]&8 == 0
+	if len(b) < 4 {
+		return 0, false
+	}
+	return b[0], true
 }
 func (m *mysql) finish(out *Result, status string, code int32) bool {
 	q := m.query

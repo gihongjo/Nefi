@@ -15,12 +15,13 @@ const (
 	maxElements = 1024
 )
 
-// RESP2 arrays are prefix encoded. Counting outstanding elements also
+// RESP2/3 aggregates are prefix encoded. Counting outstanding elements also
 // handles nested replies without recursion or retaining bulk data.
 type respState struct {
 	remaining, argc, firstArgBytes int
 	command                        [32]byte
 	commandLen                     int
+	skip                           bool // top-level push or attribute, not a reply
 }
 
 func (c *ordered) redis(ev *model.DataEvent, out *Result) bool {
@@ -96,7 +97,7 @@ func (c *ordered) redis(ev *model.DataEvent, out *Result) bool {
 			if out.First.Operation == "" {
 				out.First = Message{Operation: r.Command, Resource: r.Resource, KeyCount: r.KeyCount, Truncated: r.Truncated}
 			}
-		} else if !c.finish(out, h.reply, h.start) {
+		} else if !s.skip && !c.finish(out, h.reply, h.start) {
 			return false
 		}
 		h.reply, *s = Message{}, respState{}
@@ -129,19 +130,77 @@ func (h *half) respHeader(line []byte, req, top bool) bool {
 		if _, err := strconv.ParseInt(string(value), 10, 64); err != nil {
 			return false
 		}
-	case '$', '*':
+	case '_':
+		if len(value) != 0 {
+			return false
+		}
+		status = "NIL"
+	case '#':
+		if len(value) != 1 || value[0] != 't' && value[0] != 'f' {
+			return false
+		}
+	case '(':
+		digits := value
+		if len(digits) > 0 && (digits[0] == '-' || digits[0] == '+') {
+			digits = digits[1:]
+		}
+		if len(digits) == 0 {
+			return false
+		}
+		for _, b := range digits {
+			if b < '0' || b > '9' {
+				return false
+			}
+		}
+	case ',':
+		switch string(value) {
+		case "inf", "-inf", "nan":
+		default:
+			for _, b := range value {
+				if (b < '0' || b > '9') && b != '+' && b != '-' && b != '.' && b != 'e' && b != 'E' {
+					return false
+				}
+			}
+			if _, err := strconv.ParseFloat(string(value), 64); err != nil {
+				return false
+			}
+		}
+	case '$', '*', '%', '~', '>', '|', '!', '=':
 		n, err := strconv.ParseInt(string(value), 10, 32)
-		if err != nil || n < -1 || value[0] == '+' || (n < 0 && req) {
+		if err != nil || value[0] == '+' {
 			return false
 		}
 		switch {
-		case n == -1:
+		case value[0] == '-':
+			if req || string(value) != "-1" || kind != '*' && kind != '$' {
+				return false
+			}
 			status = "NIL"
-		case kind == '*':
+		case kind != '$' && kind != '!' && kind != '=':
+			status = "ARRAY"
+			switch kind {
+			case '%', '|':
+				n *= 2
+				status = "MAP"
+				if kind == '|' {
+					// A nested attribute prefixes a value still owed to its parent.
+					if top {
+						s.skip = true
+					} else {
+						n++
+					}
+				}
+			case '>':
+				if !top || n == 0 {
+					return false
+				}
+				s.skip = true
+			case '~':
+				status = "SET"
+			}
 			if n > maxElements || s.remaining-1+int(n) > maxElements || (req && n == 0) {
 				return false
 			}
-			status = "ARRAY"
 			s.remaining += int(n)
 			if req {
 				s.argc = int(n) - 1
@@ -154,6 +213,12 @@ func (h *half) respHeader(line []byte, req, top bool) bool {
 				s.firstArgBytes = int(n)
 			}
 			status = "BULK"
+			if kind == '=' && n < 4 || kind == '!' && n == 0 {
+				return false
+			}
+			if kind == '!' && top {
+				status, h.reply.Code = "ERR", 1
+			}
 			h.left, h.stage = uint64(n), respBulk
 		}
 	default:

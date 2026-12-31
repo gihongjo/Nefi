@@ -310,7 +310,7 @@ func StreamRequest(raw []byte, argc, firstArgBytes int) (Request, bool) {
 	}
 	r := Request{Command: cmd, Resource: "(no-key)"}
 	switch cmd {
-	case "HELLO", "CLIENT", "MONITOR", "SUBSCRIBE", "PSUBSCRIBE", "UNSUBSCRIBE":
+	case "CLIENT", "MONITOR", "SUBSCRIBE", "PSUBSCRIBE", "UNSUBSCRIBE":
 		return Request{}, false
 	case "DEL", "EXISTS", "MGET", "UNLINK", "TOUCH":
 		r.Resource, r.KeyCount = "keys:"+strconv.Itoa(argc), argc
