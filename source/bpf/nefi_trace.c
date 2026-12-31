@@ -923,6 +923,10 @@ struct infer_result_t {
 // Kafka's declared size is the frame length, not the current syscall size.
 static __noinline u8 infer_setup(const char *b, u32 n, u64 mask)
 {
+	// NATS starts with a server INFO, often longer than the probe window.
+	if (protocol_enabled(mask, PROTO_NATS) && n >= 6 &&
+	    read_big_endian_s32(b) == 0x494e464f && b[4] == ' ' && b[5] == '{')
+		return PROTO_NATS;
 	if (protocol_enabled(mask, PROTO_MYSQL) && n >= 6 && (u8)b[0] >= 32 &&
 	    !b[1] && !b[2] && !b[3] && b[4] == 10 && b[5] >= '0' && b[5] <= '9')
 		return PROTO_MYSQL;

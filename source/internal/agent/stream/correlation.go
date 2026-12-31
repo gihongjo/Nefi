@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"slices"
 	"unsafe"
 
 	"github.com/gihongjo/nefi/internal/model"
@@ -81,6 +82,21 @@ func (c *ordered) finish(out *Result, msg Message, at uint64) bool {
 	return out.complete(msg, r.start, at)
 }
 
+// Keep the first confirmed reply in the primary slot for older readers.
+// Pending requests are already held by the session; observations are not.
+func (out *Result) observe(msg Message) bool {
+	msg.Status = "OBSERVED"
+	if !out.First.Complete && out.First.Status != "OBSERVED" {
+		out.First = msg
+		return true
+	}
+	if len(out.More) >= maxFrames-1 {
+		return false
+	}
+	out.More = append(out.More, msg)
+	return true
+}
+
 func (out *Result) complete(msg Message, start, at uint64) bool {
 	if at < start || len(out.More) >= maxFrames-1 {
 		return false
@@ -89,6 +105,9 @@ func (out *Result) complete(msg Message, start, at uint64) bool {
 	if out.First.Complete {
 		out.More = append(out.More, msg)
 	} else {
+		if out.First.Status == "OBSERVED" {
+			out.More = slices.Insert(out.More, 0, out.First)
+		}
 		out.First = msg
 	}
 	return true

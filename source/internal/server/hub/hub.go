@@ -63,8 +63,9 @@ type WsEvent struct {
 	GrpcStatus      *int32 `json:"grpc_status,omitempty"`
 	GrpcStreamID    uint32 `json:"grpc_stream_id,omitempty"`
 
-	AdditionalResults []*nefiv1.AdditionalResult `json:"additional_results,omitempty"`
-	UnmatchedHTTP     bool                       `json:"unmatched_http,omitempty"`
+	AdditionalResults      []*nefiv1.AdditionalResult `json:"additional_results,omitempty"`
+	AdditionalObservations []*nefiv1.Observation      `json:"additional_observations,omitempty"`
+	UnmatchedHTTP          bool                       `json:"unmatched_http,omitempty"`
 
 	SemanticProtocol   string            `json:"semantic_protocol,omitempty"`
 	SemanticOperation  string            `json:"semantic_operation,omitempty"`
@@ -343,7 +344,6 @@ func marshalEvent(ev *nefiv1.TraceEvent) ([]byte, error) {
 		HttpMethod:         ev.HttpMethod,
 		HttpPath:           model.FilterHTTPPath(ev.HttpPath),
 		HttpStatus:         ev.HttpStatus,
-		AdditionalResults:  ev.AdditionalResults,
 		UnmatchedHTTP:      ev.UnmatchedHttp,
 		HttpContentType:    ev.HttpContentType,
 		GrpcPath:           grpcPath,
@@ -357,6 +357,9 @@ func marshalEvent(ev *nefiv1.TraceEvent) ([]byte, error) {
 		SemanticResult:     ev.SemanticResult,
 		SemanticAttributes: model.FilterSemanticProtocolAttributes(ev.SemanticProtocol, ev.SemanticAttributes),
 		SemanticTruncated:  ev.SemanticTruncated,
+
+		AdditionalResults:      ev.AdditionalResults,
+		AdditionalObservations: ev.AdditionalObservations,
 	}
 	return json.Marshal(ws)
 }

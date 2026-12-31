@@ -13,6 +13,14 @@ import (
 	servermetrics "github.com/gihongjo/nefi/internal/server/metrics"
 )
 
+func TestMergedObservationWebsocket(t *testing.T) {
+	b, err := marshalEvent(&nefiv1.TraceEvent{Protocol: uint32(model.ProtoNATS), SemanticProtocol: "nats", SemanticResult: uint32(model.SemanticResultObserved),
+		AdditionalObservations: []*nefiv1.Observation{{Operation: "PUBLISH", Resource: "subject:second"}}})
+	if err != nil || !strings.Contains(string(b), `"additional_observations":[{"operation":"PUBLISH","resource":"subject:second"}]`) || strings.Contains(string(b), `"additional_results"`) {
+		t.Fatal("observation wire fields", err)
+	}
+}
+
 func TestCheckOriginAllowsSameHost(t *testing.T) {
 	h := &Hub{origins: map[string]struct{}{}}
 	r := httptest.NewRequest("GET", "http://nefi.example/ws", nil)

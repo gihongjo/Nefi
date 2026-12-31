@@ -70,6 +70,15 @@ func protocolCases() []exchange {
 	reply := kafka("\x00\x00\x00\x07\x00\x00\x00\x01\x00\x01t\x00\x00\x00\x01" + string(make([]byte, 14)))
 	method := func(body string) string { return "\x01\x00\x01" + kafka(body) + "\xce" }
 	return []exchange{
+		{model.ProtoNATS, []wireStep{
+			{true, "INFO {\"server_id\":\"local\",", ""},
+			{true, "\"proto\":1}\r\n", ""},
+			{false, "CONNECT {}\r\nSUB inbox 1\r\nPUB lookup inbox 3\r\na", ""},
+			{false, "bc\r\n", ""},
+			{true, "PING\r\nMSG inbox 1 1\r\nx\r", ""},
+			{true, "\n", "REQUEST"},
+			{false, "PUB first 1\r\na\r\nPUB second 1\r\nb\r\n", ""},
+		}},
 		{model.ProtoKafka, []wireStep{
 			{false, produce[:12], ""}, {false, produce[12:], ""},
 			{true, reply[:4], ""}, {true, reply[4:], "PRODUCE"},
@@ -107,7 +116,7 @@ func protocolCases() []exchange {
 // Exercise both socket endpoints under a mixed mask, including every split
 // syscall, without ever printing a payload or using a real service.
 func liveProtocols(t *testing.T, l *Loader, ln net.Listener) {
-	if err := l.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP, model.ProtoRedis, model.ProtoHTTP2, model.ProtoDNS, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP}); err != nil {
+	if err := l.ReplaceEnabledProtocols([]model.Protocol{model.ProtoHTTP, model.ProtoRedis, model.ProtoHTTP2, model.ProtoDNS, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range protocolCases() {
@@ -148,6 +157,13 @@ func liveProtocols(t *testing.T, l *Loader, ln net.Listener) {
 						t.Fatalf("step %d dir %d: protocol=%d bytes=%d", i, d, e.Protocol, e.MsgSize)
 					}
 					got := tr.Feed(e, rec.TCP)
+					if tc.proto == model.ProtoNATS && i == len(tc.steps)-1 {
+						if tr.Stats != (stream.Counters{}) || got.First.Resource != "subject:first" || got.First.Status != "OBSERVED" ||
+							len(got.More) != 1 || got.More[0].Resource != "subject:second" || got.More[0].Status != "OBSERVED" {
+							t.Fatal("coalesced publishes lost or misclassified")
+						}
+						continue
+					}
 					if tr.Stats != (stream.Counters{}) || got.First.Complete != (s.complete != "") || got.First.Complete && got.First.Operation != s.complete || len(got.More) > 0 {
 						t.Fatalf("step %d dir %d: complete=%t counters=%+v", i, d, got.First.Complete, tr.Stats)
 					}

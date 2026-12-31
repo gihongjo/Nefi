@@ -25,6 +25,15 @@ func ResultProtocol(ev *nefiv1.TraceEvent) model.Protocol {
 	return 0
 }
 
+func projection(ev *nefiv1.TraceEvent) *nefiv1.TraceEvent {
+	return &nefiv1.TraceEvent{
+		Namespace: ev.Namespace, PodName: ev.PodName, NodeName: ev.NodeName,
+		RemoteNs: ev.RemoteNs, RemotePod: ev.RemotePod, RemoteKind: ev.RemoteKind,
+		RemoteAddr: ev.RemoteAddr, RemoteIp: ev.RemoteIp, RemotePort: ev.RemotePort,
+		Protocol: ev.Protocol, Direction: ev.Direction,
+	}
+}
+
 // EachResult projects transaction metadata without duplicating stored
 // events, socket bytes, or capture counters. Never mutate the shared event.
 func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
@@ -33,12 +42,8 @@ func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
 	}
 	visit(ev)
 	for _, r := range ev.AdditionalResults {
-		v := &nefiv1.TraceEvent{
-			Namespace: ev.Namespace, PodName: ev.PodName, NodeName: ev.NodeName,
-			RemoteNs: ev.RemoteNs, RemotePod: ev.RemotePod, RemoteKind: ev.RemoteKind,
-			RemoteAddr: ev.RemoteAddr, RemoteIp: ev.RemoteIp, RemotePort: ev.RemotePort,
-			Protocol: ev.Protocol, Direction: ev.Direction, LatencyNs: r.LatencyNs,
-		}
+		v := projection(ev)
+		v.LatencyNs = r.LatencyNs
 		protocol := ResultProtocol(ev)
 		switch protocol {
 		case model.ProtoHTTP2, model.ProtoHTTP:
@@ -47,7 +52,7 @@ func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
 			} else {
 				v.HttpMethod, v.HttpPath, v.HttpStatus = r.Operation, r.Resource, r.StatusCode
 			}
-		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:
+		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS:
 			v.SemanticProtocol = model.SemanticProtocolLabel(protocol)
 			v.SemanticOperation, v.SemanticResource = r.Operation, r.Resource
 			v.SemanticStatus, v.SemanticStatusCode = r.Status, r.StatusCode

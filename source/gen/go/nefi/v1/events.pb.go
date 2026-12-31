@@ -85,8 +85,11 @@ type TraceEvent struct {
 	// metadata only, never separate events or additional I/O bytes.
 	AdditionalResults []*AdditionalResult `protobuf:"bytes,44,rep,name=additional_results,json=additionalResults,proto3" json:"additional_results,omitempty"`
 	UnmatchedHttp     bool                `protobuf:"varint,45,opt,name=unmatched_http,json=unmatchedHttp,proto3" json:"unmatched_http,omitempty"` // directly observed status, not a confirmed transaction
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// One-way messages sharing this I/O. Older readers ignore these rather
+	// than interpreting a missing status code as a successful reply.
+	AdditionalObservations []*Observation `protobuf:"bytes,46,rep,name=additional_observations,json=additionalObservations,proto3" json:"additional_observations,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *TraceEvent) Reset() {
@@ -392,6 +395,73 @@ func (x *TraceEvent) GetUnmatchedHttp() bool {
 	return false
 }
 
+func (x *TraceEvent) GetAdditionalObservations() []*Observation {
+	if x != nil {
+		return x.AdditionalObservations
+	}
+	return nil
+}
+
+type Observation struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Operation     string                 `protobuf:"bytes,1,opt,name=operation,proto3" json:"operation,omitempty"`
+	Resource      string                 `protobuf:"bytes,2,opt,name=resource,proto3" json:"resource,omitempty"`
+	Truncated     bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Observation) Reset() {
+	*x = Observation{}
+	mi := &file_nefi_v1_events_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Observation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Observation) ProtoMessage() {}
+
+func (x *Observation) ProtoReflect() protoreflect.Message {
+	mi := &file_nefi_v1_events_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Observation.ProtoReflect.Descriptor instead.
+func (*Observation) Descriptor() ([]byte, []int) {
+	return file_nefi_v1_events_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *Observation) GetOperation() string {
+	if x != nil {
+		return x.Operation
+	}
+	return ""
+}
+
+func (x *Observation) GetResource() string {
+	if x != nil {
+		return x.Resource
+	}
+	return ""
+}
+
+func (x *Observation) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 type AdditionalResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Operation     string                 `protobuf:"bytes,1,opt,name=operation,proto3" json:"operation,omitempty"`
@@ -406,7 +476,7 @@ type AdditionalResult struct {
 
 func (x *AdditionalResult) Reset() {
 	*x = AdditionalResult{}
-	mi := &file_nefi_v1_events_proto_msgTypes[1]
+	mi := &file_nefi_v1_events_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -418,7 +488,7 @@ func (x *AdditionalResult) String() string {
 func (*AdditionalResult) ProtoMessage() {}
 
 func (x *AdditionalResult) ProtoReflect() protoreflect.Message {
-	mi := &file_nefi_v1_events_proto_msgTypes[1]
+	mi := &file_nefi_v1_events_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -431,7 +501,7 @@ func (x *AdditionalResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdditionalResult.ProtoReflect.Descriptor instead.
 func (*AdditionalResult) Descriptor() ([]byte, []int) {
-	return file_nefi_v1_events_proto_rawDescGZIP(), []int{1}
+	return file_nefi_v1_events_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *AdditionalResult) GetOperation() string {
@@ -526,7 +596,7 @@ type AgentTelemetry struct {
 
 func (x *AgentTelemetry) Reset() {
 	*x = AgentTelemetry{}
-	mi := &file_nefi_v1_events_proto_msgTypes[2]
+	mi := &file_nefi_v1_events_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -538,7 +608,7 @@ func (x *AgentTelemetry) String() string {
 func (*AgentTelemetry) ProtoMessage() {}
 
 func (x *AgentTelemetry) ProtoReflect() protoreflect.Message {
-	mi := &file_nefi_v1_events_proto_msgTypes[2]
+	mi := &file_nefi_v1_events_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -551,7 +621,7 @@ func (x *AgentTelemetry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentTelemetry.ProtoReflect.Descriptor instead.
 func (*AgentTelemetry) Descriptor() ([]byte, []int) {
-	return file_nefi_v1_events_proto_rawDescGZIP(), []int{2}
+	return file_nefi_v1_events_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *AgentTelemetry) GetEventsRead() uint64 {
@@ -834,7 +904,7 @@ type SocketIOStats struct {
 
 func (x *SocketIOStats) Reset() {
 	*x = SocketIOStats{}
-	mi := &file_nefi_v1_events_proto_msgTypes[3]
+	mi := &file_nefi_v1_events_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -846,7 +916,7 @@ func (x *SocketIOStats) String() string {
 func (*SocketIOStats) ProtoMessage() {}
 
 func (x *SocketIOStats) ProtoReflect() protoreflect.Message {
-	mi := &file_nefi_v1_events_proto_msgTypes[3]
+	mi := &file_nefi_v1_events_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -859,7 +929,7 @@ func (x *SocketIOStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SocketIOStats.ProtoReflect.Descriptor instead.
 func (*SocketIOStats) Descriptor() ([]byte, []int) {
-	return file_nefi_v1_events_proto_rawDescGZIP(), []int{3}
+	return file_nefi_v1_events_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SocketIOStats) GetProtocol() uint32 {
@@ -920,7 +990,7 @@ type GRPCUprobeTargetStatus struct {
 
 func (x *GRPCUprobeTargetStatus) Reset() {
 	*x = GRPCUprobeTargetStatus{}
-	mi := &file_nefi_v1_events_proto_msgTypes[4]
+	mi := &file_nefi_v1_events_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -932,7 +1002,7 @@ func (x *GRPCUprobeTargetStatus) String() string {
 func (*GRPCUprobeTargetStatus) ProtoMessage() {}
 
 func (x *GRPCUprobeTargetStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_nefi_v1_events_proto_msgTypes[4]
+	mi := &file_nefi_v1_events_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -945,7 +1015,7 @@ func (x *GRPCUprobeTargetStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GRPCUprobeTargetStatus.ProtoReflect.Descriptor instead.
 func (*GRPCUprobeTargetStatus) Descriptor() ([]byte, []int) {
-	return file_nefi_v1_events_proto_rawDescGZIP(), []int{4}
+	return file_nefi_v1_events_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GRPCUprobeTargetStatus) GetTarget() string {
@@ -987,7 +1057,7 @@ var File_nefi_v1_events_proto protoreflect.FileDescriptor
 
 const file_nefi_v1_events_proto_rawDesc = "" +
 	"\n" +
-	"\x14nefi/v1/events.proto\x12\anefi.v1\"\xf8\v\n" +
+	"\x14nefi/v1/events.proto\x12\anefi.v1\"\xc7\f\n" +
 	"\n" +
 	"TraceEvent\x12!\n" +
 	"\ftimestamp_ns\x18\x01 \x01(\x04R\vtimestampNs\x12\x10\n" +
@@ -1038,10 +1108,15 @@ const file_nefi_v1_events_proto_rawDesc = "" +
 	"\vremote_addr\x18+ \x01(\tR\n" +
 	"remoteAddr\x12H\n" +
 	"\x12additional_results\x18, \x03(\v2\x19.nefi.v1.AdditionalResultR\x11additionalResults\x12%\n" +
-	"\x0eunmatched_http\x18- \x01(\bR\runmatchedHttp\x1aE\n" +
+	"\x0eunmatched_http\x18- \x01(\bR\runmatchedHttp\x12M\n" +
+	"\x17additional_observations\x18. \x03(\v2\x14.nefi.v1.ObservationR\x16additionalObservations\x1aE\n" +
 	"\x17SemanticAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"\xca\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x1f\x10 J\x04\b \x10!\"e\n" +
+	"\vObservation\x12\x1c\n" +
+	"\toperation\x18\x01 \x01(\tR\toperation\x12\x1a\n" +
+	"\bresource\x18\x02 \x01(\tR\bresource\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"\xca\x01\n" +
 	"\x10AdditionalResult\x12\x1c\n" +
 	"\toperation\x18\x01 \x01(\tR\toperation\x12\x1a\n" +
 	"\bresource\x18\x02 \x01(\tR\bresource\x12\x1f\n" +
@@ -1122,28 +1197,30 @@ func file_nefi_v1_events_proto_rawDescGZIP() []byte {
 	return file_nefi_v1_events_proto_rawDescData
 }
 
-var file_nefi_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_nefi_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_nefi_v1_events_proto_goTypes = []any{
 	(*TraceEvent)(nil),             // 0: nefi.v1.TraceEvent
-	(*AdditionalResult)(nil),       // 1: nefi.v1.AdditionalResult
-	(*AgentTelemetry)(nil),         // 2: nefi.v1.AgentTelemetry
-	(*SocketIOStats)(nil),          // 3: nefi.v1.SocketIOStats
-	(*GRPCUprobeTargetStatus)(nil), // 4: nefi.v1.GRPCUprobeTargetStatus
-	nil,                            // 5: nefi.v1.TraceEvent.SemanticAttributesEntry
-	nil,                            // 6: nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
+	(*Observation)(nil),            // 1: nefi.v1.Observation
+	(*AdditionalResult)(nil),       // 2: nefi.v1.AdditionalResult
+	(*AgentTelemetry)(nil),         // 3: nefi.v1.AgentTelemetry
+	(*SocketIOStats)(nil),          // 4: nefi.v1.SocketIOStats
+	(*GRPCUprobeTargetStatus)(nil), // 5: nefi.v1.GRPCUprobeTargetStatus
+	nil,                            // 6: nefi.v1.TraceEvent.SemanticAttributesEntry
+	nil,                            // 7: nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
 }
 var file_nefi_v1_events_proto_depIdxs = []int32{
-	2, // 0: nefi.v1.TraceEvent.agent_telemetry:type_name -> nefi.v1.AgentTelemetry
-	5, // 1: nefi.v1.TraceEvent.semantic_attributes:type_name -> nefi.v1.TraceEvent.SemanticAttributesEntry
-	1, // 2: nefi.v1.TraceEvent.additional_results:type_name -> nefi.v1.AdditionalResult
-	6, // 3: nefi.v1.AgentTelemetry.grpc_uprobe_failure_reasons:type_name -> nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
-	4, // 4: nefi.v1.AgentTelemetry.grpc_uprobe_targets:type_name -> nefi.v1.GRPCUprobeTargetStatus
-	3, // 5: nefi.v1.AgentTelemetry.socket_io:type_name -> nefi.v1.SocketIOStats
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	3, // 0: nefi.v1.TraceEvent.agent_telemetry:type_name -> nefi.v1.AgentTelemetry
+	6, // 1: nefi.v1.TraceEvent.semantic_attributes:type_name -> nefi.v1.TraceEvent.SemanticAttributesEntry
+	2, // 2: nefi.v1.TraceEvent.additional_results:type_name -> nefi.v1.AdditionalResult
+	1, // 3: nefi.v1.TraceEvent.additional_observations:type_name -> nefi.v1.Observation
+	7, // 4: nefi.v1.AgentTelemetry.grpc_uprobe_failure_reasons:type_name -> nefi.v1.AgentTelemetry.GrpcUprobeFailureReasonsEntry
+	5, // 5: nefi.v1.AgentTelemetry.grpc_uprobe_targets:type_name -> nefi.v1.GRPCUprobeTargetStatus
+	4, // 6: nefi.v1.AgentTelemetry.socket_io:type_name -> nefi.v1.SocketIOStats
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_nefi_v1_events_proto_init() }
@@ -1157,7 +1234,7 @@ func file_nefi_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nefi_v1_events_proto_rawDesc), len(file_nefi_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

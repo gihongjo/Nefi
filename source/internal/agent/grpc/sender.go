@@ -48,6 +48,7 @@ type Options struct {
 // captured payloads. It lets the agent avoid forwarding raw payload bytes.
 type EventMetadata struct {
 	Additional      []*nefiv1.AdditionalResult
+	Observations    []*nefiv1.Observation
 	UnmatchedHTTP   bool
 	HTTPMethod      string
 	HTTPPath        string
@@ -133,6 +134,8 @@ func (s *Sender) SendWithMetadata(ev *model.DataEvent, namespace, podName, remot
 		GrpcStatus:        metadata.GRPCStatus,
 		GrpcStreamId:      metadata.GRPCStreamID,
 		LatencyNs:         metadata.LatencyNs,
+
+		AdditionalObservations: metadata.Observations,
 
 		SemanticProtocol:   metadata.SemanticProtocol,
 		SemanticOperation:  model.FilterSemanticFieldValue(metadata.SemanticOperation),

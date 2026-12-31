@@ -16,6 +16,80 @@ type wireReplay struct {
 	ts    uint64
 }
 
+func TestCoalescedObservations(t *testing.T) {
+	fire := kafkaSemanticProduceRequest(1, "orders")
+	fire[22], fire[23] = 0, 0
+	for _, tc := range []struct {
+		p             model.Protocol
+		first, second []byte
+		op            string
+	}{
+		{model.ProtoNATS, []byte("PUB first 1\r\na\r\n"), []byte("PUB second 1\r\nb\r\n"), "PUBLISH"},
+		{model.ProtoKafka, fire, fire, "PRODUCE"},
+		{model.ProtoAMQP, amqpSemanticPublishFrame("x", "a"), amqpSemanticPublishFrame("x", "b"), "PUBLISH"},
+	} {
+		w := wireReplay{proto: tc.p}
+		got := w.send(0, tc.first, tc.second)
+		if got.SemanticResult != model.SemanticResultObserved || got.LatencyNs != 0 || len(got.Additional) != 0 ||
+			len(got.Observations) != 1 || got.Observations[0].Operation != tc.op {
+			t.Fatalf("%s: lost or promoted observation", tc.p)
+		}
+		if tc.p == model.ProtoNATS && (got.SemanticResource != "subject:first" || got.Observations[0].Resource != "subject:second") {
+			t.Fatal("NATS subjects changed")
+		}
+	}
+}
+
+func TestNATSObservationsAroundReply(t *testing.T) {
+	w := wireReplay{proto: model.ProtoNATS}
+	w.send(0, []byte("PUB lookup reply 0\r\n\r\n"))
+	got := w.send(1, []byte("MSG first 1 0\r\n\r\nMSG reply 2 0\r\n\r\nMSG last 1 0\r\n\r\n"))
+	if got.SemanticResult != model.SemanticResultSuccess || got.LatencyNs != 1 || len(got.Additional) != 0 || len(got.Observations) != 2 ||
+		got.Observations[0].Resource != "subject:first" || got.Observations[1].Resource != "subject:last" {
+		t.Fatal("observations or reply lost")
+	}
+}
+
+func TestTrackedNATS(t *testing.T) {
+	w := wireReplay{proto: model.ProtoNATS}
+	if md := w.send(1, []byte("INFO {}\r\n")); shouldSendTraceEvent(w.proto, md) {
+		t.Fatal("sent handshake")
+	}
+	w.send(0, []byte("PUB lookup inbox.a 3\r\na"))
+	w.send(0, []byte("bc\r\nPUB count inbox.b 0\r\n\r\n"))
+	if md := w.send(1, []byte("HMSG inbox.a 1 16 16\r\nNATS/1.0 100\r\n\r\n\r\n")); md.SemanticResult != model.SemanticResultObserved || md.LatencyNs != 0 {
+		t.Fatal("control message completed request")
+	}
+	w.send(1, []byte("HMSG inbox.b 2 16 16\r\nNATS/1.0 503\r\n\r\n\r"))
+	got := w.send(1, []byte("\nMSG inbox.a 1 1\r\nx\r\n"))
+	if got.SemanticResult != model.SemanticResultError || got.SemanticResource != "subject:count" || got.SemanticStatusCode != 503 || got.LatencyNs != 2 || len(got.Additional) != 1 || got.Additional[0].Resource != "subject:lookup" || got.Additional[0].LatencyNs != 4 {
+		t.Fatal(got, w.e.streams.Stats)
+	}
+}
+
+func TestTrackedNATSRejectsAmbiguousReply(t *testing.T) {
+	for _, tc := range []struct {
+		request, reply string
+		dir            uint8
+		gap            bool
+	}{
+		{"PUB lookup a_b 0\r\n\r\n", "MSG a/b 1 0\r\n\r\n", 1, false},
+		{"PUB lookup a/b 0\r\n\r\n", "MSG a_b 1 0\r\n\r\n", 1, false},
+		{"PUB lookup a 0\r\n\r\nPUB count a 0\r\n\r\n", "MSG a 1 0\r\n\r\n", 1, false},
+		{"PUB lookup a 0\r\n\r\n", "MSG a 1 0\r\n\r\n", 0, false},
+		{"PUB lookup a 0\r\n\r\n", "MSG a 1 0\r\n\r\n", 1, true},
+	} {
+		w := wireReplay{proto: model.ProtoNATS}
+		w.send(0, []byte(tc.request))
+		if tc.gap {
+			w.pos[0]++
+		}
+		if md := w.send(tc.dir, []byte(tc.reply)); md.LatencyNs != 0 || md.SemanticResult == model.SemanticResultSuccess {
+			t.Fatal("ambiguous NATS match")
+		}
+	}
+}
+
 func TestTrackedKafka(t *testing.T) {
 	w := wireReplay{proto: model.ProtoKafka}
 	fire := kafkaSemanticProduceRequest(1, "orders")

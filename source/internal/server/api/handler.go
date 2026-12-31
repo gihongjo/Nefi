@@ -165,8 +165,9 @@ type eventResponse struct {
 	GrpcStatus      *int32  `json:"grpc_status,omitempty"`
 	GrpcStreamId    uint32  `json:"grpc_stream_id,omitempty"`
 
-	AdditionalResults []*nefiv1.AdditionalResult `json:"additional_results,omitempty"`
-	UnmatchedHTTP     bool                       `json:"unmatched_http,omitempty"`
+	AdditionalResults      []*nefiv1.AdditionalResult `json:"additional_results,omitempty"`
+	AdditionalObservations []*nefiv1.Observation      `json:"additional_observations,omitempty"`
+	UnmatchedHTTP          bool                       `json:"unmatched_http,omitempty"`
 
 	SemanticProtocol   string            `json:"semantic_protocol,omitempty"`
 	SemanticOperation  string            `json:"semantic_operation,omitempty"`
@@ -441,7 +442,6 @@ func toEventList(events []*nefiv1.TraceEvent) []eventResponse {
 			HttpMethod:         ev.HttpMethod,
 			HttpPath:           model.FilterHTTPPath(ev.HttpPath),
 			HttpStatus:         ev.HttpStatus,
-			AdditionalResults:  ev.AdditionalResults,
 			UnmatchedHTTP:      ev.UnmatchedHttp,
 			HttpContentType:    ev.HttpContentType,
 			LatencyMs:          latencyMs,
@@ -462,6 +462,9 @@ func toEventList(events []*nefiv1.TraceEvent) []eventResponse {
 			RemoteIp:           ev.RemoteIp,
 			RemoteAddr:         model.CanonicalRemoteAddress(ev.RemoteAddr, ev.RemoteIp),
 			RemotePort:         ev.RemotePort,
+
+			AdditionalResults:      ev.AdditionalResults,
+			AdditionalObservations: ev.AdditionalObservations,
 		})
 	}
 	return result

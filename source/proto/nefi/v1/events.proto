@@ -82,6 +82,15 @@ message TraceEvent {
   // metadata only, never separate events or additional I/O bytes.
   repeated AdditionalResult additional_results = 44;
   bool unmatched_http = 45; // directly observed status, not a confirmed transaction
+  // One-way messages sharing this I/O. Older readers ignore these rather
+  // than interpreting a missing status code as a successful reply.
+  repeated Observation additional_observations = 46;
+}
+
+message Observation {
+  string operation = 1;
+  string resource = 2;
+  bool truncated = 3;
 }
 
 message AdditionalResult {

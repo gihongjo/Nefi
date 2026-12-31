@@ -8,10 +8,55 @@ import (
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
 	"github.com/gihongjo/nefi/internal/model"
 	"github.com/gihongjo/nefi/internal/server/store"
+	"google.golang.org/protobuf/proto"
 )
 
 func newService() *Service {
 	return &Service{peers: newGRPCPeerTracker()}
+}
+
+func TestObservationWireAndStore(t *testing.T) {
+	st := store.New(10)
+	defer st.Close()
+	svc := New(st, nil)
+	wire, err := proto.Marshal(&nefiv1.TraceEvent{Protocol: uint32(model.ProtoNATS), MsgSize: 33, SemanticProtocol: "nats", SemanticOperation: "PUBLISH",
+		SemanticResult: uint32(model.SemanticResultObserved), SemanticResource: "subject:first",
+		AdditionalObservations: []*nefiv1.Observation{{Operation: "PUBLISH", Resource: "subject:second"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := new(nefiv1.TraceEvent)
+	if err := proto.Unmarshal(wire, ev); err != nil {
+		t.Fatal(err)
+	}
+	svc.processTraceEvent(ev)
+	rows := st.Recent(10)
+	if len(rows) != 1 || rows[0].MsgSize != 33 || len(rows[0].AdditionalObservations) != 1 || len(rows[0].AdditionalResults) != 0 {
+		t.Fatal("wrong stored event or observation count")
+	}
+	bad := proto.Clone(ev).(*nefiv1.TraceEvent)
+	bad.SemanticProtocol = "kafka"
+	if validObservations(bad) {
+		t.Fatal("cross protocol observation accepted")
+	}
+	bad.SemanticProtocol = "nats"
+	bad.AdditionalResults = make([]*nefiv1.AdditionalResult, 63)
+	if validObservations(bad) {
+		t.Fatal("shared result limit exceeded")
+	}
+}
+
+func TestNATSObservationsAreNotExtraSuccesses(t *testing.T) {
+	ev := &nefiv1.TraceEvent{Protocol: uint32(model.ProtoNATS), SemanticProtocol: model.SemanticProtocolNATS,
+		SemanticResult: uint32(model.SemanticResultError), SemanticOperation: "REQUEST",
+		AdditionalResults: []*nefiv1.AdditionalResult{{Operation: "REQUEST", Status: "OK", LatencyNs: 4}}}
+	if len(cleanResults(ev)) != 1 {
+		t.Fatal("lost NATS reply")
+	}
+	ev.AdditionalResults[0].Status = "OBSERVED"
+	if cleanResults(ev) != nil {
+		t.Fatal("promoted NATS observation")
+	}
 }
 
 func TestCombinedSQLResultsRequireMatchingProtocol(t *testing.T) {

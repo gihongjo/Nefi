@@ -63,6 +63,12 @@ func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.Ev
 		}
 	}
 	for _, v := range results.More {
+		if !v.Complete {
+			md.Observations = append(md.Observations, &nefiv1.Observation{
+				Operation: v.Operation, Resource: model.FilterSemanticFieldValue(v.Resource), Truncated: v.Truncated,
+			})
+			continue
+		}
 		md.Additional = append(md.Additional, &nefiv1.AdditionalResult{
 			Operation: v.Operation, Resource: v.Resource, StatusCode: v.Code, LatencyNs: v.Latency, Status: v.Status, GrpcStreamId: v.StreamID,
 		})

@@ -27,6 +27,9 @@ type Message struct {
 	StatusCode int32
 	Error      bool
 	Truncated  bool
+	// A display label is not an identity if sanitization changed its bytes.
+	InexactSubject bool
+	InexactReply   bool
 }
 
 // Parse returns metadata from a NATS protocol line. For PUB/MSG it only reads
@@ -129,13 +132,15 @@ func subjectMessage(operation string, subject string, queue string, replyTo stri
 		resource = "subject:" + safeSubject
 	}
 	return &Message{
-		Operation: operation,
-		Resource:  resource,
-		Subject:   safeSubject,
-		Queue:     safeQueue,
-		ReplyTo:   safeReplyTo,
-		Status:    statusObserved,
-		Truncated: truncated || subjectTruncated || queueTruncated || replyToTruncated,
+		Operation:      operation,
+		Resource:       resource,
+		Subject:        safeSubject,
+		Queue:          safeQueue,
+		ReplyTo:        safeReplyTo,
+		Status:         statusObserved,
+		Truncated:      truncated || subjectTruncated || queueTruncated || replyToTruncated,
+		InexactSubject: safeSubject != subject,
+		InexactReply:   safeReplyTo != replyTo,
 	}
 }
 

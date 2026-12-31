@@ -100,6 +100,9 @@ func (s *Service) processTraceEvent(event *nefiv1.TraceEvent) {
 	if len(event.AdditionalResults) != 0 {
 		event.AdditionalResults = cleanResults(event)
 	}
+	if len(event.AdditionalObservations) != 0 && !validObservations(event) {
+		event.AdditionalObservations = nil
+	}
 	if event.SemanticResult == uint32(model.SemanticResultObserved) {
 		event.HttpMethod, event.HttpPath, event.HttpContentType, event.HttpStatus = "", "", "", 0
 		event.GrpcPath, event.GrpcStreamId, event.GrpcStatus = "", 0, -1
@@ -120,6 +123,41 @@ func (s *Service) processTraceEvent(event *nefiv1.TraceEvent) {
 	s.store.Add(event)
 }
 
+// The two lists share a single per-I/O budget. An observation has no result
+// code or latency on the wire, even when it travels with a confirmed reply.
+func validObservations(ev *nefiv1.TraceEvent) bool {
+	p := model.Protocol(ev.Protocol)
+	if ev.UnmatchedHttp || ev.Direction > 1 || uint32(p) != ev.Protocol ||
+		ev.SemanticProtocol != model.SemanticProtocolLabel(p) ||
+		len(ev.AdditionalResults)+len(ev.AdditionalObservations) > 63 ||
+		!model.IsKnownSemanticResult(ev.SemanticResult) {
+		return false
+	}
+	for _, o := range ev.AdditionalObservations {
+		if o == nil {
+			return false
+		}
+		switch p {
+		case model.ProtoNATS:
+			if o.Operation != "PUBLISH" && o.Operation != "SUBSCRIBE" && o.Operation != "MESSAGE" && o.Operation != "REQUEST" {
+				return false
+			}
+		case model.ProtoAMQP:
+			if o.Operation != "PUBLISH" && o.Operation != "DELIVER" && o.Operation != "CHANNEL_CLOSE" && o.Operation != "CONNECTION_CLOSE" {
+				return false
+			}
+		case model.ProtoKafka:
+			if o.Operation != "PRODUCE" {
+				return false
+			}
+		default:
+			return false
+		}
+		o.Resource = model.FilterSemanticFieldValue(o.Resource)
+	}
+	return true
+}
+
 func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 	if len(ev.AdditionalResults) > 63 {
 		return nil
@@ -131,7 +169,7 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 	http := (protocol == model.ProtoHTTP || protocol == model.ProtoHTTP2) && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
 	semantic := false
 	switch protocol {
-	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP:
+	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS:
 		semantic = ev.SemanticProtocol == model.SemanticProtocolLabel(protocol) && model.IsCompletedSemanticResult(ev.SemanticResult)
 	}
 	grpc := protocol == model.ProtoHTTP2 && ev.GrpcStreamId != 0 && model.FilterGRPCPath(ev.GrpcPath) != "" && model.IsValidGRPCStatus(ev.GrpcStatus)
@@ -157,6 +195,10 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 			}
 			r.Resource, r.Status = model.FilterHTTPPath(r.Resource), ""
 		} else {
+			if protocol == model.ProtoNATS && !((r.Operation == "REQUEST" && r.Status == "OK" && r.StatusCode == 0) ||
+				(r.Status == "ERROR" && r.StatusCode > 0 && (r.Operation == "REQUEST" || r.Operation == "MESSAGE" || r.Operation == "ERROR"))) {
+				return nil
+			}
 			if r.StatusCode < -1 || r.StatusCode > 65535 || (protocol == model.ProtoRedis || protocol == model.ProtoPgSQL) && (r.StatusCode < 0 || r.StatusCode > 1) {
 				return nil
 			}

@@ -91,6 +91,9 @@ func (a *amqp) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 		// proven publish timestamp and must not pop a confirm.
 		return out.complete(amqpMessage(m), at, at)
 	}
+	if m.Status == "OBSERVED" {
+		return out.observe(amqpMessage(m))
+	}
 	if out.First.Operation == "" {
 		out.First = amqpMessage(m)
 	}

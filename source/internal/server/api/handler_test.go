@@ -415,6 +415,23 @@ func TestGetEvents_GRPCFields(t *testing.T) {
 	}
 }
 
+func TestGetEventsMergedObservations(t *testing.T) {
+	s := &fakeStore{events: []*nefiv1.TraceEvent{{
+		Protocol: uint32(model.ProtoNATS), MsgSize: 33, SemanticProtocol: "nats", SemanticOperation: "PUBLISH", SemanticResource: "subject:first",
+		SemanticResult: uint32(model.SemanticResultObserved), AdditionalObservations: []*nefiv1.Observation{{Operation: "PUBLISH", Resource: "subject:second"}},
+	}}}
+	w := httptest.NewRecorder()
+	newRouter(s).ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/events?limit=10", nil))
+	var resp eventsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Events) != 1 {
+		t.Fatal("expected one I/O", err)
+	}
+	ev := resp.Events[0]
+	if ev.MsgSize != 33 || len(ev.AdditionalObservations) != 1 || ev.AdditionalObservations[0].Resource != "subject:second" || len(ev.AdditionalResults) != 0 {
+		t.Fatal("lost observation or duplicated bytes")
+	}
+}
+
 func TestGetEvents_GenericSemanticFields(t *testing.T) {
 	s := &fakeStore{events: []*nefiv1.TraceEvent{
 		{

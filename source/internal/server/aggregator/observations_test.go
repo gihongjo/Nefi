@@ -21,6 +21,26 @@ func observationEvent() *nefiv1.TraceEvent {
 	}
 }
 
+func TestMergedObservationsStayOutOfLatency(t *testing.T) {
+	a := New(newFakeStore())
+	defer a.Close()
+	ev := observationEvent()
+	ev.AdditionalObservations = []*nefiv1.Observation{{Operation: "PUBLISH", Resource: "subject:second"}}
+	a.record(ev)
+	key := EdgeKey{"demo/client", "demo/broker"}
+	counts := a.SnapshotEdges(60)[key]
+	if counts.ObservedCount != 2 || len(counts.ObservationKeys) != 2 || counts.Total != 0 || counts.LatencyCount != 0 {
+		t.Fatal("coalesced observations miscounted")
+	}
+	ev.Direction, ev.SemanticOperation, ev.SemanticResult = 1, "REQUEST", uint32(model.SemanticResultSuccess)
+	ev.AdditionalObservations[0].Operation = "MESSAGE"
+	a.record(ev)
+	counts = a.SnapshotEdges(60)[key]
+	if counts.ObservedCount != 3 || counts.Success != 1 || counts.Total != 1 || counts.LatencyCount != 1 || counts.LatencySum != int64(ev.LatencyNs) {
+		t.Fatal("observation changed completion metrics")
+	}
+}
+
 func TestObservationCountersRemainSeparateAndBounded(t *testing.T) {
 	a := New(newFakeStore())
 	defer a.Close()
@@ -76,6 +96,7 @@ func TestObservationDirections(t *testing.T) {
 	}{
 		{"nats", "PUBLISH", true}, {"nats", "SUBSCRIBE", true}, {"nats", "REQUEST", true},
 		{"nats", "MESSAGE", false}, {"amqp", "PUBLISH", true}, {"amqp", "DELIVER", false},
+		{"kafka", "PRODUCE", true},
 	} {
 		t.Run(tc.protocol+"/"+tc.operation, func(t *testing.T) {
 			a := New(newFakeStore())

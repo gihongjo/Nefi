@@ -27,6 +27,8 @@ func observationIsClientCommand(protocol, operation string) bool {
 		return operation == "PUBLISH" || operation == "SUBSCRIBE" || operation == "REQUEST"
 	case model.SemanticProtocolAMQP:
 		return operation == "PUBLISH"
+	case model.SemanticProtocolKafka:
+		return operation == "PRODUCE"
 	default:
 		return false
 	}

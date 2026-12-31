@@ -454,6 +454,15 @@ func (a *Aggregator) consume() {
 // remain excluded from both counters.
 func (a *Aggregator) record(ev *nefiv1.TraceEvent) {
 	EachResult(ev, a.recordResult)
+	if ev == nil || ev.UnmatchedHttp {
+		return
+	}
+	for _, o := range ev.AdditionalObservations {
+		v := projection(ev)
+		v.SemanticProtocol, v.SemanticOperation, v.SemanticResource = ev.SemanticProtocol, o.Operation, o.Resource
+		v.SemanticResult = uint32(model.SemanticResultObserved)
+		a.recordResult(v)
+	}
 }
 
 func (a *Aggregator) recordResult(ev *nefiv1.TraceEvent) {
