@@ -30,6 +30,8 @@ func TestSummarizeInfersTableMetadataWithoutChangingResource(t *testing.T) {
 	}{
 		{"SELECT * FROM app.accounts WHERE token = 'secret'", "accounts"},
 		{"INSERT INTO `audit-log` VALUES ('secret')", "audit-log"},
+		{"SELECT 'it''s FROM secret' /* FROM secret */ FROM `audit``log`", "audit_log..."},
+		{"SELECT " + strings.Repeat("v, ", 20) + "v FROM app.items", "items"},
 		{"UPDATE public.orders SET token = 'secret' WHERE id = 1", "orders"},
 		{"DELETE FROM sessions WHERE token = 'secret'", "sessions"},
 		{"CREATE TABLE IF NOT EXISTS app.events (id int)", "events"},

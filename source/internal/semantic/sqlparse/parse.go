@@ -128,11 +128,11 @@ func normalizeSQL(query []byte) []byte {
 		case c == '\'':
 			out = appendSpace(out, &needSpace)
 			out = append(out, '?')
-			i = skipSingleQuoted(query, i+1)
+			i = skipQuoted(query, i)
 		case c == '"':
 			out = appendSpace(out, &needSpace)
 			out = append(out, '"')
-			i = skipDoubleQuoted(query, i+1)
+			i = skipQuoted(query, i)
 			out = append(out, '"')
 		case isDigit(c):
 			out = appendSpace(out, &needSpace)
@@ -154,30 +154,16 @@ func normalizeSQL(query []byte) []byte {
 	return bytes.TrimSpace(out)
 }
 
-func skipSingleQuoted(query []byte, i int) int {
-	for i < len(query) {
-		if query[i] == '\'' {
-			if i+1 < len(query) && query[i+1] == '\'' {
-				i += 2
+func skipQuoted(query []byte, i int) int {
+	quote := query[i]
+	for i++; i < len(query); i++ {
+		if query[i] == quote {
+			if i+1 < len(query) && query[i+1] == quote {
+				i++
 				continue
 			}
 			return i + 1
 		}
-		i++
-	}
-	return i
-}
-
-func skipDoubleQuoted(query []byte, i int) int {
-	for i < len(query) {
-		if query[i] == '"' {
-			if i+1 < len(query) && query[i+1] == '"' {
-				i += 2
-				continue
-			}
-			return i + 1
-		}
-		i++
 	}
 	return i
 }
@@ -239,7 +225,7 @@ func isDigit(c byte) bool {
 
 func inferSQLTable(query []byte) (string, bool) {
 	var buf [16]string
-	tokens := sqlTokens(query, buf[:0], 96)
+	tokens := IdentifierTokens(query, buf[:0], true)
 	if len(tokens) == 0 {
 		return "", false
 	}
@@ -327,7 +313,10 @@ func isSQLStopKeyword(token string) bool {
 	}
 }
 
-func sqlTokens(query []byte, tokens []string, maxTokens int) []string {
+// IdentifierTokens scans at most 96 tokens for target inference. The tokens
+// may contain private identifiers; only sanitized metadata may leave the parser.
+func IdentifierTokens(query []byte, tokens []string, backticks bool) []string {
+	const maxTokens = 96
 	for i := 0; i < len(query) && len(tokens) < maxTokens; {
 		c := query[i]
 		switch {
@@ -347,29 +336,15 @@ func sqlTokens(query []byte, tokens []string, maxTokens int) []string {
 				i += 2
 			}
 		case c == '\'':
-			i = skipSingleQuoted(query, i+1)
-		case c == '"':
+			i = skipQuoted(query, i)
+		case c == '"' || (backticks && c == '`'):
 			start := i + 1
-			next := skipDoubleQuoted(query, start)
-			end := next
-			if end > start && query[end-1] == '"' {
+			i = skipQuoted(query, i)
+			end := i
+			if end > start && query[end-1] == c {
 				end--
 			}
-			if end >= start {
-				tokens = append(tokens, string(query[start:end]))
-			}
-			i = next
-		case c == '`':
-			start := i + 1
-			next := skipBacktickQuoted(query, start)
-			end := next
-			if end > start && query[end-1] == '`' {
-				end--
-			}
-			if end >= start {
-				tokens = append(tokens, string(query[start:end]))
-			}
-			i = next
+			tokens = append(tokens, string(query[start:end]))
 		case c == '.':
 			tokens = append(tokens, ".")
 			i++
@@ -384,20 +359,6 @@ func sqlTokens(query []byte, tokens []string, maxTokens int) []string {
 		}
 	}
 	return tokens
-}
-
-func skipBacktickQuoted(query []byte, i int) int {
-	for i < len(query) {
-		if query[i] == '`' {
-			if i+1 < len(query) && query[i+1] == '`' {
-				i += 2
-				continue
-			}
-			return i + 1
-		}
-		i++
-	}
-	return i
 }
 
 func sanitizeSQLIdentifier(in string) (string, bool) {

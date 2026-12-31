@@ -149,6 +149,14 @@ func TestParseCreateTableTarget(t *testing.T) {
 	}
 }
 
+func TestQueryTargetSkipsLiteralsAndComments(t *testing.T) {
+	query := "SELECT 'it''s FROM secret' -- FROM secret\n FROM \"MySpace\".\"My\"\"Table\""
+	msg := Parse(cqlFrame(false, 9, opQuery, cqlLongString(query)))
+	if msg == nil || msg.Request == nil || msg.Request.Keyspace != "MySpace" || msg.Request.Table != "My__Table" {
+		t.Fatal("incorrect quoted target after literal and comment")
+	}
+}
+
 func TestParseCapsTargetIdentifiers(t *testing.T) {
 	longTable := strings.Repeat("tenant_", 30)
 	msg := Parse(cqlFrame(false, 10, opQuery, cqlLongString("SELECT * FROM "+longTable+" WHERE id = 1")))

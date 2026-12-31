@@ -243,7 +243,7 @@ func summarizeLongString(body []byte, truncated bool) (*querySummary, bool) {
 
 func inferCQLTarget(query []byte) (string, string, bool) {
 	var buf [16]string
-	tokens := cqlTokens(query, buf[:0], 96)
+	tokens := sqlparse.IdentifierTokens(query, buf[:0], false)
 	if len(tokens) == 0 {
 		return "", "", false
 	}
@@ -331,82 +331,6 @@ func isCQLStopKeyword(token string) bool {
 	}
 }
 
-func cqlTokens(query []byte, tokens []string, maxTokens int) []string {
-	for i := 0; i < len(query) && len(tokens) < maxTokens; {
-		c := query[i]
-		switch {
-		case isCQLSpace(c):
-			i++
-		case c == '-' && i+1 < len(query) && query[i+1] == '-':
-			i += 2
-			for i < len(query) && query[i] != '\n' {
-				i++
-			}
-		case c == '/' && i+1 < len(query) && query[i+1] == '*':
-			i += 2
-			for i+1 < len(query) && !(query[i] == '*' && query[i+1] == '/') {
-				i++
-			}
-			if i+1 < len(query) {
-				i += 2
-			}
-		case c == '\'':
-			i = skipCQLSingleQuoted(query, i+1)
-		case c == '"':
-			start := i + 1
-			next := skipCQLDoubleQuoted(query, start)
-			end := next
-			if end > start && query[end-1] == '"' {
-				end--
-			}
-			if end >= start {
-				tokens = append(tokens, string(query[start:end]))
-			}
-			i = next
-		case c == '.':
-			tokens = append(tokens, ".")
-			i++
-		case isCQLIdentByte(c):
-			start := i
-			for i < len(query) && isCQLIdentByte(query[i]) {
-				i++
-			}
-			tokens = append(tokens, string(query[start:i]))
-		default:
-			i++
-		}
-	}
-	return tokens
-}
-
-func skipCQLSingleQuoted(query []byte, i int) int {
-	for i < len(query) {
-		if query[i] == '\'' {
-			if i+1 < len(query) && query[i+1] == '\'' {
-				i += 2
-				continue
-			}
-			return i + 1
-		}
-		i++
-	}
-	return i
-}
-
-func skipCQLDoubleQuoted(query []byte, i int) int {
-	for i < len(query) {
-		if query[i] == '"' {
-			if i+1 < len(query) && query[i+1] == '"' {
-				i += 2
-				continue
-			}
-			return i + 1
-		}
-		i++
-	}
-	return i
-}
-
 func sanitizeCQLIdentifier(raw string) (string, bool) {
 	truncated := false
 	if len(raw) > maxCQLIdentifierLen {
@@ -437,12 +361,4 @@ func sanitizeCQLIdentifier(raw string) (string, bool) {
 
 func upperASCIIString(in string) string {
 	return strings.ToUpper(in)
-}
-
-func isCQLIdentByte(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
-}
-
-func isCQLSpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
