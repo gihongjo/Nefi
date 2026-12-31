@@ -9,7 +9,11 @@ import (
 
 // Fixed metadata-only workload. All frames and expected order are constructed
 // before timing. Kernel and sender costs are measured by diagnose-capture.
-func BenchmarkStreamMix(b *testing.B) {
+func BenchmarkStreamMix(b *testing.B) { benchmarkStreamMix(b, false) }
+
+func BenchmarkStreamAll(b *testing.B) { benchmarkStreamMix(b, true) }
+
+func benchmarkStreamMix(b *testing.B, all bool) {
 	type pair struct {
 		p         model.Protocol
 		req, resp []byte
@@ -23,6 +27,13 @@ func BenchmarkStreamMix(b *testing.B) {
 		{model.ProtoAMQP, amqpSemanticPublishFrame("x", "a"), amqpSemanticAckFrame(1, 0, true)},
 		{model.ProtoHTTP2, buildSemanticHeadersFrame(1, 5, []hpack.HeaderField{{Name: ":path", Value: "/svc/Call"}}), buildSemanticHeadersFrame(1, 5, []hpack.HeaderField{{Name: "grpc-status", Value: "0"}})},
 		{model.ProtoDNS, dnsSemanticPayload(7, 0x0100, "example.test", 1), dnsSemanticPayload(7, 0x8180, "example.test", 1)},
+	}
+	if all {
+		frames = append(frames,
+			pair{model.ProtoNATS, []byte("PUB lookup inbox 0\r\n\r\n"), []byte("MSG inbox 1 0\r\n\r\n")},
+			pair{model.ProtoMongo, mongoSemanticOPMsg("find", "items", ""), mongoSemanticOPMsgResponse(2, 1, 1, 0, "")},
+			pair{model.ProtoCQL, cqlSemanticFrame(false, 1, 7, append(cqlSemanticLongString("UPDATE demo.items SET n=2 WHERE id=1"), 0, 1, 0)), cqlSemanticFrame(true, 1, 8, []byte{0, 0, 0, 1})},
+		)
 	}
 	e := newSemanticEnricher()
 	events := make([][2]*model.DataEvent, len(frames))
