@@ -733,10 +733,9 @@ func findGoTLSOffsets(path string) (writeOff, readOff uint64, readRetOffs []uint
 
 // findRetOffsets reads the function body at startOff (file offset) of the
 // given size and returns the file offsets of every RET instruction.
-// Supports arm64 (fixed 4-byte encoding) and amd64 (0xC3).
 func findRetOffsets(path string, startOff, size uint64, arch elf.Machine) ([]uint64, error) {
-	if size == 0 {
-		return nil, fmt.Errorf("function size is 0")
+	if size == 0 || size > 1<<20 {
+		return nil, fmt.Errorf("invalid function size %d", size)
 	}
 
 	rawFile, err := os.Open(path)
@@ -746,36 +745,10 @@ func findRetOffsets(path string, startOff, size uint64, arch elf.Machine) ([]uin
 	defer rawFile.Close()
 
 	buf := make([]byte, size)
-	n, err := rawFile.ReadAt(buf, int64(startOff))
-	if err != nil && n == 0 {
+	if _, err := rawFile.ReadAt(buf, int64(startOff)); err != nil {
 		return nil, fmt.Errorf("reading function body: %w", err)
 	}
-	buf = buf[:n]
-
-	var retOffs []uint64
-	switch arch {
-	case elf.EM_AARCH64:
-		// RET instruction encoding (little-endian): C0 03 5F D6
-		for i := 0; i+4 <= len(buf); i += 4 {
-			if buf[i] == 0xC0 && buf[i+1] == 0x03 && buf[i+2] == 0x5F && buf[i+3] == 0xD6 {
-				retOffs = append(retOffs, startOff+uint64(i))
-			}
-		}
-	case elf.EM_X86_64:
-		// RET (near return): 0xC3
-		for i := 0; i < len(buf); i++ {
-			if buf[i] == 0xC3 {
-				retOffs = append(retOffs, startOff+uint64(i))
-			}
-		}
-	default:
-		return nil, fmt.Errorf("unsupported architecture: %v", arch)
-	}
-
-	if len(retOffs) == 0 {
-		return nil, fmt.Errorf("no RET instructions found in function body")
-	}
-	return retOffs, nil
+	return returnOffsets(buf, startOff, arch)
 }
 
 // vaToFileOffset converts an ELF virtual address to a file offset by
