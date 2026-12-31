@@ -8,7 +8,36 @@ import (
 	"testing"
 
 	ciliumebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 )
+
+func TestUDPPeerLayout(t *testing.T) {
+	word := &btf.Int{Size: 4}
+	output := &btf.Pointer{Target: word}
+	for _, tc := range []struct {
+		args []btf.Type
+		want int
+	}{
+		{[]btf.Type{word}, 4},
+		{[]btf.Type{word, output}, 5},
+		{[]btf.Type{word, word, output}, 6},
+		{[]btf.Type{word, word}, 0},
+		{[]btf.Type{word, &btf.Pointer{Target: &btf.Int{Size: 8}}}, 0},
+		{[]btf.Type{output}, 0},
+	} {
+		p := &btf.FuncProto{Params: []btf.FuncParam{
+			{Type: &btf.Pointer{Target: &btf.Struct{Name: "sock"}}},
+			{Type: &btf.Pointer{Target: &btf.Struct{Name: "msghdr"}}},
+			{Type: &btf.Int{Size: 8}},
+		}}
+		for _, typ := range tc.args {
+			p.Params = append(p.Params, btf.FuncParam{Type: typ})
+		}
+		if got := udpPeerLayout(&btf.Func{Type: p}); got != tc.want {
+			t.Fatalf("selected layout %d, want %d", got, tc.want)
+		}
+	}
+}
 
 // Run against both committed objects in unprivileged CI. The fixed and
 // dynamic layouts must each select exactly one write path and account for
@@ -45,8 +74,10 @@ func TestCaptureCompatibilityMatrix(t *testing.T) {
 					}
 				}
 				tracing := slices.Clone(tcpPrograms[:])
-				for _, g := range udpGroups {
-					tracing = append(tracing, g.hooks...)
+				for _, f := range udpFamilies {
+					for n := 4; n <= 6; n++ {
+						tracing = append(tracing, f.group(n).hooks...)
+					}
 				}
 				for _, name := range tracing {
 					if p := spec.Programs[name]; p == nil || p.Type != ciliumebpf.Tracing {
@@ -78,7 +109,10 @@ func (c testClose) Close() error { return c() }
 func TestCaptureGroupRollback(t *testing.T) {
 	for _, write := range []string{"syscalls/sys_enter_write", "raw_syscalls/sys_enter"} {
 		groups := append(captureGroups(write), captureGroup{"tcp", tcpPrograms[:]})
-		for _, group := range append(groups, udpGroups...) {
+		for _, f := range udpFamilies {
+			groups = append(groups, f.group(5))
+		}
+		for _, group := range groups {
 			for _, fail := range group.hooks {
 				t.Run(write+"/"+fail, func(t *testing.T) {
 					var l Loader

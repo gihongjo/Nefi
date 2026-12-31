@@ -6,7 +6,7 @@ struct msghdr {
 	int msg_namelen;
 } __attribute__((preserve_access_index));
 
-static __always_inline int bind_udp(u64 *ctx, int send)
+static __always_inline int bind_udp(u64 *ctx, int send, int addr_arg)
 {
 	struct sock *sk = (void *)ctx[0];
 	struct msghdr *msg = (void *)ctx[1];
@@ -19,12 +19,12 @@ static __always_inline int bind_udp(u64 *ctx, int send)
 	struct conn_info_t peer = {};
 	void *name = BPF_CORE_READ(msg, msg_name);
 	if (name) {
-		// inet_recvmsg copies *addr_len into msg_namelen only *after*
-		// udp_recvmsg returns. At fexit the output argument is authoritative.
+		// With a separate addr_len output, inet_recvmsg updates msg_namelen
+		// only after this fexit. The loader chooses the ABI from kernel BTF.
 		int n = 0;
-		if (send)
+		if (!addr_arg)
 			n = BPF_CORE_READ(msg, msg_namelen);
-		else if (bpf_probe_read_kernel(&n, sizeof(n), (void *)ctx[4]))
+		else if (bpf_probe_read_kernel(&n, sizeof(n), (void *)ctx[addr_arg]))
 			return 0;
 		u16 family;
 		if (n < 2 || bpf_probe_read_kernel(&family, sizeof(family), name))
@@ -66,7 +66,11 @@ static __always_inline int bind_udp(u64 *ctx, int send)
 	return 0;
 }
 
-SEC("fentry/udp_sendmsg") int udp_tx(u64 *ctx) { return bind_udp(ctx, 1); }
-SEC("fexit/udp_recvmsg") int udp_rx(u64 *ctx) { return bind_udp(ctx, 0); }
-SEC("fentry/udpv6_sendmsg") int udp6_tx(u64 *ctx) { return bind_udp(ctx, 1); }
-SEC("fexit/udpv6_recvmsg") int udp6_rx(u64 *ctx) { return bind_udp(ctx, 0); }
+#define UDP_HOOKS(prefix, target) \
+SEC("fentry/" target "_sendmsg") int prefix##_tx(u64 *ctx) { return bind_udp(ctx, 1, 0); } \
+SEC("fexit/" target "_recvmsg") int prefix##_rx4(u64 *ctx) { return bind_udp(ctx, 0, 0); } \
+SEC("fexit/" target "_recvmsg") int prefix##_rx5(u64 *ctx) { return bind_udp(ctx, 0, 4); } \
+SEC("fexit/" target "_recvmsg") int prefix##_rx6(u64 *ctx) { return bind_udp(ctx, 0, 5); }
+
+UDP_HOOKS(udp, "udp")
+UDP_HOOKS(udp6, "udpv6")

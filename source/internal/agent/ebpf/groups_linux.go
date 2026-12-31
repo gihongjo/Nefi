@@ -118,7 +118,18 @@ func (l *Loader) loadGroups(spec *ciliumebpf.CollectionSpec, write string, opts 
 		if err := l.attachTransport(spec, main, opts, captureGroup{"tcp", tcpPrograms[:]}); err != nil {
 			return fmt.Errorf("TCP tracking requested but unavailable: %w", err)
 		}
-		for _, g := range udpGroups {
+		for _, family := range udpFamilies {
+			var fn *btf.Func
+			if err := opts.KernelTypes.TypeByName(family.recv, &fn); err != nil {
+				l.disableGroup(family.name, err)
+				continue
+			}
+			count := udpPeerLayout(fn)
+			if count == 0 {
+				l.disableGroup(family.name, fmt.Errorf("unsupported %s peer layout", family.recv))
+				continue
+			}
+			g := family.group(count)
 			if err := l.attachTransport(spec, main, opts, g); err != nil {
 				return err
 			}
@@ -132,9 +143,16 @@ func (l *Loader) loadGroups(spec *ciliumebpf.CollectionSpec, write string, opts 
 }
 
 var tcpPrograms = [...]string{"tcp_tx_begin", "tcp_tx_end", "tcp_rx_begin", "tcp_rx_end"}
-var udpGroups = []captureGroup{
-	{"udp4", []string{"udp_tx", "udp_rx"}},
-	{"udp6", []string{"udp6_tx", "udp6_rx"}},
+
+type udpFamily struct{ name, prefix, recv string }
+
+var udpFamilies = []udpFamily{
+	{"udp4", "udp", "udp_recvmsg"},
+	{"udp6", "udp6", "udpv6_recvmsg"},
+}
+
+func (f udpFamily) group(count int) captureGroup {
+	return captureGroup{f.name, []string{f.prefix + "_tx", fmt.Sprintf("%s_rx%d", f.prefix, count)}}
 }
 
 // Admit no targets until both directions are attached. A missing optional
@@ -146,10 +164,6 @@ func (l *Loader) attachTransport(spec *ciliumebpf.CollectionSpec, main *ciliumeb
 		p := spec.Programs[name]
 		if p == nil || p.Type != ciliumebpf.Tracing {
 			return fmt.Errorf("missing tracing program %s", name)
-		}
-		if g.name != "tcp" && p.AttachType == ciliumebpf.AttachTraceFExit && !udpPeerLayout(opts.KernelTypes, p.AttachTo) {
-			l.disableGroup(g.name, fmt.Errorf("unsupported %s peer layout", p.AttachTo))
-			return nil
 		}
 		sub.Programs[name] = p
 	}
@@ -167,23 +181,34 @@ func (l *Loader) attachTransport(spec *ciliumebpf.CollectionSpec, main *ciliumeb
 	})
 }
 
-// Some older kernels have a separate noblock argument before flags. Never
-// interpret a flags word as the output address-length pointer.
-func udpPeerLayout(spec *btf.Spec, name string) bool {
-	var fn *btf.Func
-	if spec == nil || spec.TypeByName(name, &fn) != nil {
-		return false
-	}
+// Four arguments: length in msghdr. Five or six: final int *addr_len,
+// optionally preceded by a separate noblock argument. Never use uname.
+func udpPeerLayout(fn *btf.Func) int {
 	proto, ok := fn.Type.(*btf.FuncProto)
-	if !ok || len(proto.Params) != 5 {
-		return false
+	if !ok || len(proto.Params) < 4 || len(proto.Params) > 6 {
+		return 0
 	}
-	ptr, ok := btf.UnderlyingType(proto.Params[4].Type).(*btf.Pointer)
-	if !ok {
-		return false
+	for i, name := range []string{"sock", "msghdr"} {
+		ptr, ok := btf.UnderlyingType(proto.Params[i].Type).(*btf.Pointer)
+		if !ok || btf.UnderlyingType(ptr.Target).TypeName() != name {
+			return 0
+		}
 	}
-	n, ok := btf.UnderlyingType(ptr.Target).(*btf.Int)
-	return ok && n.Size == 4
+	count := len(proto.Params)
+	for i := 3; i < count; i++ {
+		typ := btf.UnderlyingType(proto.Params[i].Type)
+		if count > 4 && i == count-1 {
+			ptr, ok := typ.(*btf.Pointer)
+			if !ok {
+				return 0
+			}
+			typ = btf.UnderlyingType(ptr.Target)
+		}
+		if n, ok := typ.(*btf.Int); !ok || n.Size != 4 {
+			return 0
+		}
+	}
+	return count
 }
 
 func (l *Loader) disableGroup(name string, err error) {

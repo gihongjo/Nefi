@@ -143,9 +143,13 @@ type nefiTraceProgramSpecs struct {
 	TpSysExitAccept4   *ebpf.ProgramSpec `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.ProgramSpec `ebpf:"tp_sys_exit_read"`
 	TpSysExitWrite     *ebpf.ProgramSpec `ebpf:"tp_sys_exit_write"`
-	Udp6Rx             *ebpf.ProgramSpec `ebpf:"udp6_rx"`
+	Udp6Rx4            *ebpf.ProgramSpec `ebpf:"udp6_rx4"`
+	Udp6Rx5            *ebpf.ProgramSpec `ebpf:"udp6_rx5"`
+	Udp6Rx6            *ebpf.ProgramSpec `ebpf:"udp6_rx6"`
 	Udp6Tx             *ebpf.ProgramSpec `ebpf:"udp6_tx"`
-	UdpRx              *ebpf.ProgramSpec `ebpf:"udp_rx"`
+	UdpRx4             *ebpf.ProgramSpec `ebpf:"udp_rx4"`
+	UdpRx5             *ebpf.ProgramSpec `ebpf:"udp_rx5"`
+	UdpRx6             *ebpf.ProgramSpec `ebpf:"udp_rx6"`
 	UdpTx              *ebpf.ProgramSpec `ebpf:"udp_tx"`
 }
 
@@ -263,9 +267,13 @@ type nefiTracePrograms struct {
 	TpSysExitAccept4   *ebpf.Program `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.Program `ebpf:"tp_sys_exit_read"`
 	TpSysExitWrite     *ebpf.Program `ebpf:"tp_sys_exit_write"`
-	Udp6Rx             *ebpf.Program `ebpf:"udp6_rx"`
+	Udp6Rx4            *ebpf.Program `ebpf:"udp6_rx4"`
+	Udp6Rx5            *ebpf.Program `ebpf:"udp6_rx5"`
+	Udp6Rx6            *ebpf.Program `ebpf:"udp6_rx6"`
 	Udp6Tx             *ebpf.Program `ebpf:"udp6_tx"`
-	UdpRx              *ebpf.Program `ebpf:"udp_rx"`
+	UdpRx4             *ebpf.Program `ebpf:"udp_rx4"`
+	UdpRx5             *ebpf.Program `ebpf:"udp_rx5"`
+	UdpRx6             *ebpf.Program `ebpf:"udp_rx6"`
 	UdpTx              *ebpf.Program `ebpf:"udp_tx"`
 }
 
@@ -294,9 +302,13 @@ func (p *nefiTracePrograms) Close() error {
 		p.TpSysExitAccept4,
 		p.TpSysExitRead,
 		p.TpSysExitWrite,
-		p.Udp6Rx,
+		p.Udp6Rx4,
+		p.Udp6Rx5,
+		p.Udp6Rx6,
 		p.Udp6Tx,
-		p.UdpRx,
+		p.UdpRx4,
+		p.UdpRx5,
+		p.UdpRx6,
 		p.UdpTx,
 	)
 }
