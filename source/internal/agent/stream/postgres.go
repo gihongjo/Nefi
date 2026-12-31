@@ -11,6 +11,7 @@ type pgCommand struct {
 	statement
 	start, name, portal uint64
 	kind                byte
+	waitReady           bool
 }
 
 type postgres struct {
@@ -18,6 +19,10 @@ type postgres struct {
 	pending             []pgCommand
 	statements, portals table[uint64, statement]
 	negotiating         bool
+	// Only the front simple query can be returning multiple results.
+	firstReply uint64
+	status     string
+	code       int32
 }
 
 func postgresSession(first uint8) session {
@@ -56,6 +61,13 @@ func (p *postgres) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 		if b[5] == 'I' {
 			p.portals = nil
 		}
+		if p.status != "" {
+			cmd := p.pending[0]
+			p.pending = removeIndex(p.pending, 0)
+			msg := cmd.message(p.status, p.code)
+			p.status = ""
+			return out.complete(msg, cmd.start, p.firstReply)
+		}
 		return true
 	case 'R', 'S', 'K', 'N', 'A', 'T', 'D', 't', 'n', '3':
 		return true // auth, parameters, notices, row data and control acknowledgements
@@ -75,6 +87,19 @@ func (p *postgres) frame(b []byte, dir uint8, at uint64, out *Result) bool {
 	r := pgsqlparse.ParseResponse(b)
 	if r == nil || r.Truncated || r.Error && !sqlState(r.Status) {
 		return false
+	}
+	if cmd.waitReady {
+		if b[0] != 'C' && !r.Error || p.status != "" && p.code != 0 {
+			return false
+		}
+		if p.status == "" {
+			p.firstReply = at
+		} else {
+			// More than one result: do not attribute the group to its first table.
+			p.pending[0].op, p.pending[0].table = "QUERY", ""
+		}
+		p.status, p.code = r.Status, r.StatusCode
+		return true
 	}
 	p.pending = removeIndex(p.pending, 0)
 	if r.Error {
@@ -125,8 +150,7 @@ func (p *postgres) frontend(b []byte, at uint64, out *Result) bool {
 		}
 		return true
 	case 'Q':
-		// A multi-statement simple query has multiple CommandComplete frames.
-		if len(b) < 7 || b[len(b)-1] != 0 || bytes.IndexByte(bytes.TrimSuffix(bytes.TrimSpace(b[5:len(b)-1]), []byte(";")), ';') >= 0 {
+		if len(b) < 7 || b[len(b)-1] != 0 || bytes.IndexByte(b[5:len(b)-1], 0) >= 0 {
 			return false
 		}
 	}
@@ -138,6 +162,12 @@ func (p *postgres) frontend(b []byte, at uint64, out *Result) bool {
 		return false
 	}
 	cmd := pgCommand{statement: statement{r.Operation, r.Resource, r.Command, r.Table, r.Truncated}, kind: b[0], start: at, name: r.StatementKey, portal: r.PortalKey}
+	if cmd.kind == 'Q' {
+		// A semicolon may also be quoted. Use the server's boundary rather
+		// than guessing statement counts or splitting SQL in the agent.
+		sql := bytes.TrimSuffix(bytes.TrimSpace(b[5:len(b)-1]), []byte(";"))
+		cmd.waitReady = bytes.IndexByte(sql, ';') >= 0
+	}
 	p.pending = append(p.pending, cmd)
 	if !r.Control && out.First.Operation == "" {
 		out.First = cmd.message("", 0)

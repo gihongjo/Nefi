@@ -149,6 +149,8 @@ func protocolCases() []exchange {
 			{false, q[:6], ""}, {false, q[6:], ""},
 			{true, pg('D', "\x00\x01\x00\x00\x40\x00"+strings.Repeat("x", 16384)), ""},
 			{true, done[:4], ""}, {true, done[4:] + pg('Z', "I"), "SELECT"},
+			{false, pg('Q', "SELECT 1; UPDATE demo SET n=2\x00"), ""},
+			{true, done + pg('C', "UPDATE 1\x00"), ""}, {true, pg('Z', "I"), "QUERY"},
 		}},
 	}
 }

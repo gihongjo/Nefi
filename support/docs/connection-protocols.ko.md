@@ -25,7 +25,10 @@ Cassandra의 연결 추적을 다룬다.
 CommandComplete 또는 ErrorResponse에서 확정한다. ParseComplete와 BindComplete를
 확인한 뒤에만 statement와 portal을 연결한다. Execute에는 해당 SQL 요약을 쓴다.
 확장 질의 오류 뒤에는 미처리 요청과 바인딩을 비우고 ReadyForQuery를 기다린다.
-다중 명령 문자열, SSLRequest 협상 및 COPY는 지원 범위 밖이다.
+Step 19에서 내부 세미콜론이 있는 Simple Query는 SQL을 분할하지 않고
+ReadyForQuery까지 기다린다. 복수 결과는 한 요청에 하나의 QUERY로 기록하며
+첫 완료·오류까지의 시간과 최종 상태를 쓴다. 첫 테이블을 그룹에 귀속하지 않는다.
+결과가 하나라면 원래 작업을 유지한다. SSLRequest 협상과 COPY는 지원 범위 밖이다.
 
 ## Step 9 MySQL
 
