@@ -489,7 +489,7 @@ PID/cgroup 갱신 10초, gRPC scanner 5초, TCP scanner 30초, telemetry 10초�
 
 | 지점 | 정책 | 신호 |
 | --- | --- | --- |
-| syscall 인자 맵 | 등록 실패 시 같은 스레드의 해당 방향 인자를 지우고 종료 시 수집 생략 | Agent 로그 `[capture-args-loss]` |
+| syscall 인자 맵 | 등록 실패 시 해당 스레드의 이전 인자를 지운다. 송수신은 해당 I/O 수집 생략, accept는 성공 FD만 등록하고 이전 상대 주소 폐기 | Agent 로그 `[capture-args-loss]` |
 | BPF ring buffer | 4MiB. 출력 실패 시 event 생략 | `bpf_*_ringbuf_reserve_failed` |
 | HTTP body ring | 기본 OFF, ON 시 기본 8MiB. 기본 이벤트 제출 후 본문만 별도 예약 | `http_body_submitted`, `http_body_read`, `http_body_dropped` (정상 생략은 `http_body_omitted`) |
 | sender queue | 기본 512개 + 필요 시 최대 4MiB 직렬화 버퍼. 한도 초과 시 새 메시지 drop | `events_dropped`, hint/telemetry drop |
@@ -514,7 +514,11 @@ TCP 테이블은 연결 상태가 `ESTABLISHED`인 행만 inode까지 파싱하�
 1,024행(연결 512개) 기준 비교: `go test -run '^$' -bench BenchmarkProcTCPTable -benchmem ./source/internal/agent/ebpf`.
 진행 중인 I/O 인자는 송신·수신별로 최대 65,536개까지 동적 할당한다.
 한 방향이 가득 차도 다른 방향의 슬롯은 유지된다. 두 맵의 합산 메모리는
-[Linux 6.8 실측](connection-inflight-maps.ko.md)에서 비어 있을 때 약 2MiB, 가득 차면 약 13MiB다.
+[초기 Linux 6.8 실측](connection-inflight-maps.ko.md)에서 비어 있을 때 약 2MiB였다.
+당시 포화 수치는 이후 TCP·UDP 근거가 추가된 인자 구조체의 크기에 적용할 수 없다.
+`accept`·`accept4`는 별도의 동적 인자 맵 65,536 슬롯을 공유한다.
+[실소켓 검증](connection-integration.ko.md)에서 상대 주소 등록에 실패해도 성공한
+소켓 FD는 등록하고 송수신 인자 맵과 독립적으로 처리했다.
 등록 실패 누계가 바뀌면 기존 telemetry 주기에 `[capture-args-loss]`를 한 번 기록한다.
 `full_total`은 슬롯 소진, `no_memory_total`은 메모리 할당 실패, `other_total`은 나머지 오류다.
 진입 시점에는 실제 I/O 성공 여부와 바이트 수를 알 수 없어 링 실패나 `socket_io`에 더하지 않는다.

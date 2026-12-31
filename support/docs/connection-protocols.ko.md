@@ -5,7 +5,7 @@
 활성화되지는 않는다.
 후속 [Step 15~17](connection-queues-db.ko.md)은 복수 관측 전송과 NATS, MongoDB,
 Cassandra의 연결 추적을 다룬다.
-[Step 19~20 검증](connection-integration.ko.md)은 프로토콜 보완과 실제 혼합 루프백 결과를 정리한다.
+[Step 19~21 검증](connection-integration.ko.md)은 프로토콜 보완, 실제 혼합 루프백과 운영 적용 범위를 정리한다.
 
 ## 구조와 판정 기준
 
