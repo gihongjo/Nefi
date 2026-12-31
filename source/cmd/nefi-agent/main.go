@@ -151,7 +151,7 @@ func parseConfig() agentConfig {
 	flag.BoolVar(&cfg.enableMongoSemantic, "enable-mongo-semantic", false, "enable MongoDB semantic parsing for allowed application workloads")
 	flag.BoolVar(&cfg.enableCassandraSemantic, "enable-cassandra-semantic", false, "enable Cassandra CQL semantic parsing for allowed application workloads")
 	flag.BoolVar(&cfg.enableOpenSSLUprobe, "enable-openssl-uprobe", false, "enable OpenSSL uprobes for allowed application workloads")
-	flag.BoolVar(&cfg.dangerouslyEnableGoTLSUprobe, "dangerously-enable-gotls-uprobe", false, "enable Go crypto/tls uprobes; experimental and disabled by default")
+	flag.BoolVar(&cfg.dangerouslyEnableGoTLSUprobe, "dangerously-enable-gotls-uprobe", false, "enable experimental Go crypto/tls uprobes with --track-tcp")
 	flag.BoolVar(&cfg.enableSocketSeed, "enable-socket-seed", false, "seed existing sockets for allowed application workloads")
 	flag.BoolVar(&cfg.logEvents, "log-events", false, "print captured event summaries to agent stdout")
 	flag.BoolVar(&cfg.logPayload, "log-payload", false, "print captured payload to agent stdout; requires NEFI_UNSAFE_ALLOW_LOG_PAYLOAD=1")
@@ -226,7 +226,7 @@ func unsafeBoolEnv(name string) bool {
 func traceProtocolAllowed(protocol model.Protocol, cfg agentConfig) bool {
 	switch protocol {
 	case model.ProtoTLS:
-		return cfg.enableOpenSSLUprobe || cfg.dangerouslyEnableGoTLSUprobe
+		return cfg.enableOpenSSLUprobe || cfg.dangerouslyEnableGoTLSUprobe && cfg.trackTCP
 	case model.ProtoGRPCHeader:
 		return cfg.enableGRPCUprobe
 	}
@@ -458,7 +458,7 @@ func main() {
 	}
 
 	unavailable := loader.UnavailableGroups()
-	if cfg.enableOpenSSLUprobe || cfg.dangerouslyEnableGoTLSUprobe {
+	if traceProtocolAllowed(model.ProtoTLS, cfg) {
 		tlsPIDFilter := newTLSUprobePIDFilter(resolver, targetPolicy, tlsUprobeTargets)
 		sslLoader, err := agentebpf.NewSSLLoader(loader.EventsMap(), loader.EventStatsMap(), loader.ConnInfoMap())
 		if err != nil {
@@ -474,7 +474,7 @@ func main() {
 				5*time.Second,
 				tlsPIDFilter,
 				cfg.enableOpenSSLUprobe,
-				cfg.dangerouslyEnableGoTLSUprobe,
+				cfg.dangerouslyEnableGoTLSUprobe && cfg.trackTCP,
 			)
 			scanner.Start()
 			defer scanner.Stop()

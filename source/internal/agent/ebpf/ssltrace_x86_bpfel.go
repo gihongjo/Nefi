@@ -46,6 +46,18 @@ type sslTraceEventStatsT struct {
 	ArgsOther uint64
 }
 
+type sslTraceGoCall struct {
+	Args        sslTraceSslBufArgsT
+	Size        uint64
+	StackOffset uint64
+}
+
+type sslTraceGoCallKey struct {
+	G    uint64
+	Pid  uint32
+	Read uint32
+}
+
 type sslTraceSslBindingT struct {
 	Generation uint64
 	Ordinal    uint64
@@ -58,12 +70,12 @@ type sslTraceSslBufArgsT struct {
 	Ssl     uint64
 	Binding uint64
 	Fd      uint32
-	Pad     uint32
+	Go      uint32
 }
 
 type sslTraceSslConnKeyT struct {
 	Pid uint32
-	Pad uint32
+	Go  uint32
 	Ssl uint64
 }
 
@@ -136,9 +148,12 @@ type sslTraceProgramSpecs struct {
 	TpSysEnterSslRecvmsg  *ebpf.ProgramSpec `ebpf:"tp_sys_enter_ssl_recvmsg"`
 	TpSysEnterSslSendmsg  *ebpf.ProgramSpec `ebpf:"tp_sys_enter_ssl_sendmsg"`
 	TpSysEnterSslSendto   *ebpf.ProgramSpec `ebpf:"tp_sys_enter_ssl_sendto"`
+	UprobeGoTlsClose      *ebpf.ProgramSpec `ebpf:"uprobe_go_tls_close"`
+	UprobeGoTlsHandshake  *ebpf.ProgramSpec `ebpf:"uprobe_go_tls_handshake"`
 	UprobeGoTlsReadEntry  *ebpf.ProgramSpec `ebpf:"uprobe_go_tls_read_entry"`
 	UprobeGoTlsReadRet    *ebpf.ProgramSpec `ebpf:"uprobe_go_tls_read_ret"`
 	UprobeGoTlsWriteEntry *ebpf.ProgramSpec `ebpf:"uprobe_go_tls_write_entry"`
+	UprobeGoTlsWriteRet   *ebpf.ProgramSpec `ebpf:"uprobe_go_tls_write_ret"`
 	UprobeSslFree         *ebpf.ProgramSpec `ebpf:"uprobe_ssl_free"`
 	UprobeSslReadEntry    *ebpf.ProgramSpec `ebpf:"uprobe_ssl_read_entry"`
 	UprobeSslSet0Rbio     *ebpf.ProgramSpec `ebpf:"uprobe_ssl_set0_rbio"`
@@ -154,7 +169,7 @@ type sslTraceProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type sslTraceMapSpecs struct {
-	ActiveGoTlsReadArgs   *ebpf.MapSpec `ebpf:"active_go_tls_read_args"`
+	ActiveGoTlsCalls      *ebpf.MapSpec `ebpf:"active_go_tls_calls"`
 	ActiveSslReadArgs     *ebpf.MapSpec `ebpf:"active_ssl_read_args"`
 	ActiveSslSetFdArgs    *ebpf.MapSpec `ebpf:"active_ssl_set_fd_args"`
 	ActiveSslSyscallFds   *ebpf.MapSpec `ebpf:"active_ssl_syscall_fds"`
@@ -197,7 +212,7 @@ func (o *sslTraceObjects) Close() error {
 //
 // It can be passed to loadSslTraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type sslTraceMaps struct {
-	ActiveGoTlsReadArgs   *ebpf.Map `ebpf:"active_go_tls_read_args"`
+	ActiveGoTlsCalls      *ebpf.Map `ebpf:"active_go_tls_calls"`
 	ActiveSslReadArgs     *ebpf.Map `ebpf:"active_ssl_read_args"`
 	ActiveSslSetFdArgs    *ebpf.Map `ebpf:"active_ssl_set_fd_args"`
 	ActiveSslSyscallFds   *ebpf.Map `ebpf:"active_ssl_syscall_fds"`
@@ -216,7 +231,7 @@ type sslTraceMaps struct {
 
 func (m *sslTraceMaps) Close() error {
 	return _SslTraceClose(
-		m.ActiveGoTlsReadArgs,
+		m.ActiveGoTlsCalls,
 		m.ActiveSslReadArgs,
 		m.ActiveSslSetFdArgs,
 		m.ActiveSslSyscallFds,
@@ -251,9 +266,12 @@ type sslTracePrograms struct {
 	TpSysEnterSslRecvmsg  *ebpf.Program `ebpf:"tp_sys_enter_ssl_recvmsg"`
 	TpSysEnterSslSendmsg  *ebpf.Program `ebpf:"tp_sys_enter_ssl_sendmsg"`
 	TpSysEnterSslSendto   *ebpf.Program `ebpf:"tp_sys_enter_ssl_sendto"`
+	UprobeGoTlsClose      *ebpf.Program `ebpf:"uprobe_go_tls_close"`
+	UprobeGoTlsHandshake  *ebpf.Program `ebpf:"uprobe_go_tls_handshake"`
 	UprobeGoTlsReadEntry  *ebpf.Program `ebpf:"uprobe_go_tls_read_entry"`
 	UprobeGoTlsReadRet    *ebpf.Program `ebpf:"uprobe_go_tls_read_ret"`
 	UprobeGoTlsWriteEntry *ebpf.Program `ebpf:"uprobe_go_tls_write_entry"`
+	UprobeGoTlsWriteRet   *ebpf.Program `ebpf:"uprobe_go_tls_write_ret"`
 	UprobeSslFree         *ebpf.Program `ebpf:"uprobe_ssl_free"`
 	UprobeSslReadEntry    *ebpf.Program `ebpf:"uprobe_ssl_read_entry"`
 	UprobeSslSet0Rbio     *ebpf.Program `ebpf:"uprobe_ssl_set0_rbio"`
@@ -274,9 +292,12 @@ func (p *sslTracePrograms) Close() error {
 		p.TpSysEnterSslRecvmsg,
 		p.TpSysEnterSslSendmsg,
 		p.TpSysEnterSslSendto,
+		p.UprobeGoTlsClose,
+		p.UprobeGoTlsHandshake,
 		p.UprobeGoTlsReadEntry,
 		p.UprobeGoTlsReadRet,
 		p.UprobeGoTlsWriteEntry,
+		p.UprobeGoTlsWriteRet,
 		p.UprobeSslFree,
 		p.UprobeSslReadEntry,
 		p.UprobeSslSet0Rbio,

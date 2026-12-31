@@ -305,7 +305,7 @@ func liveCapture(t *testing.T, partial bool) {
 		after, err := l.BPFStats()
 		must(err)
 		if before.IO != after.IO || before.Traffic != after.Traffic || after.GRPCEventsSubmitted-before.GRPCEventsSubmitted != 2 ||
-			after.SSLEventsSubmitted-before.SSLEventsSubmitted != 5 {
+			after.SSLEventsSubmitted-before.SSLEventsSubmitted != 6 {
 			t.Fatal("uprobe records lost or counted as socket I/O")
 		}
 		t.Run("body", func(t *testing.T) { liveBody(t, l, client, server) })
@@ -328,6 +328,12 @@ func liveCapture(t *testing.T, partial bool) {
 			t.Run("dns", func(t *testing.T) { liveDNS(t, l) })
 			if testOpenSSL {
 				t.Run("openssl", func(t *testing.T) { liveOpenSSL(t, l, ssl) })
+				if path := os.Getenv("NEFI_TEST_OPENSSL_CLIENT"); path != "" {
+					t.Run("openssl-client", func(t *testing.T) { liveOpenSSLClient(t, l, ssl, path) })
+				}
+			}
+			if paths := os.Getenv("NEFI_TEST_GOTLS"); paths != "" {
+				t.Run("gotls", func(t *testing.T) { liveGoTLS(t, l, ssl, paths) })
 			}
 		}
 	}
@@ -416,6 +422,9 @@ func liveRetryCapacity(t *testing.T, l *Loader, client, server net.Conn, request
 func fixtureTLSWrite(_ uintptr, data []byte) { runtime.KeepAlive(data) }
 
 //go:noinline
+func fixtureTLSReturn(n int) { runtime.KeepAlive(n) }
+
+//go:noinline
 func fixtureWriteHeader(_ uintptr, stream uint32, end bool, fields []hpack.HeaderField) {
 	runtime.KeepAlive(fields)
 }
@@ -431,6 +440,7 @@ func liveUprobeRecords(t *testing.T, l *Loader, ssl *SSLLoader, grpc *GRPCLoader
 	}
 	for symbol, prog := range map[string]*ciliumebpf.Program{
 		"fixtureTLSWrite":    ssl.objs.UprobeGoTlsWriteEntry,
+		"fixtureTLSReturn":   ssl.objs.UprobeGoTlsWriteRet,
 		"fixtureWriteHeader": grpc.objs.ProbeLoopyWriterWriteHeader,
 	} {
 		probe, err := exe.Uprobe("github.com/gihongjo/nefi/internal/agent/ebpf."+symbol, prog, &link.UprobeOptions{PID: pid})
@@ -464,10 +474,24 @@ func liveUprobeRecords(t *testing.T, l *Loader, ssl *SSLLoader, grpc *GRPCLoader
 	for i := range area[:2*page] {
 		area[i] = byte(i*17 + 1)
 	}
+	key := sslTraceSslConnKeyT{Pid: uint32(pid), Go: 1, Ssl: 1}
+	if err := ssl.objs.SslConnFds.Put(key, sslTraceSslBindingT{Generation: 1, Fd: 9}); err != nil {
+		t.Fatal(err)
+	}
+	defer ssl.objs.SslConnFds.Delete(key)
+	fixtureTLSWrite(1, area[:100])
+	fixtureTLSReturn(0)
+	fixtureTLSWrite(1, area[:100])
+	fixtureTLSReturn(37)
+	check(model.ProtoTLS, 9, area[:37])
+	if rec.TLS.Ordinal != 1 {
+		t.Fatal("failed write consumed ordinal")
+	}
 	for _, size := range []int{4097, 4096, 4095, 100, 1} {
 		data := area[2*page-size : 2*page]
 		fixtureTLSWrite(1, data)
-		check(model.ProtoTLS, 0, data)
+		fixtureTLSReturn(size)
+		check(model.ProtoTLS, 9, data)
 	}
 	fixtureWriteHeader(1, 7, true, []hpack.HeaderField{
 		{Name: ":path", Value: "/fixture/Call"}, {Name: "grpc-status", Value: "0"},

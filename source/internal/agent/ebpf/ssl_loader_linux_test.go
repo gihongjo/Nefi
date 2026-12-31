@@ -4,10 +4,29 @@ package ebpf
 
 import (
 	"encoding/binary"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
+
+func liveOpenSSLClient(t *testing.T, l *Loader, ssl *SSLLoader, path string) {
+	if err := ssl.AttachOpenSSL(path); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/test" {
+			t.Error("unexpected loopback request")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	liveTLSClient(t, l, ssl, path, strconv.Itoa(port)+"\n")
+}
 
 func TestSSLConnInfoMapMatchesMainTraceObject(t *testing.T) {
 	mainSpec, err := loadNefiTrace()

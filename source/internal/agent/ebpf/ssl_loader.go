@@ -20,12 +20,12 @@
 //       같은 Read() 루프에서 처리된다.
 //     - AttachOpenSSL(path): libssl.so connection lifecycle, SSL_write/SSL_read uprobe와
 //       custom BIO fd 복원용 socket syscall tracepoint 연결
-//     - AttachGoTLS(path, writeOff, readOff): Go 바이너리에 파일 오프셋 기반 uprobe 연결
+//     - AttachGoTLS(path): Go 바이너리의 연결 수명과 검증된 반환 위치에 uprobe 연결
 //
 //   ProcScanner
 //     - 5초마다 /proc 디렉토리를 순회하며 새로운 프로세스를 감지한다.
 //     - /proc/<pid>/maps → "libssl" 포함 줄 → AttachOpenSSL()
-//     - /proc/<pid>/exe  → Go 바이너리 감지 → findGoTLSOffsets() → AttachGoTLS()
+//     - /proc/<pid>/exe  → Go 바이너리 감지 → AttachGoTLS()
 //     - attach 성공/실패 상태를 분리하고 실패는 backoff 후 재시도한다.
 //     - 에이전트 시작 후 새로 뜨는 프로세스도 커버하기 위해 주기적으로 실행한다.
 //
@@ -358,67 +358,6 @@ func openSSLIdentity(path string) (openSSLObjectIdentity, error) {
 	return openSSLObjectIdentity{device: uint64(stat.Dev), inode: stat.Ino}, nil
 }
 
-// AttachGoTLS attaches crypto/tls.(*Conn).Write and .Read uprobes to a Go
-// binary using file offsets obtained from findGoTLSOffsets.
-//
-// Write: entry probe only (plaintext buffer is available at entry).
-// Read:  entry probe + one uprobe per RET instruction (instead of uretprobe,
-//
-//	which crashes Go's runtime by patching the goroutine return address).
-func (s *SSLLoader) AttachGoTLS(exePath string, writeOff, readOff uint64, readRetOffs []uint64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.goTLS != nil && s.goTLS.isAttached(exePath) {
-		return nil
-	}
-
-	ex, err := link.OpenExecutable(exePath)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", exePath, err)
-	}
-
-	var newLinks []link.Link
-	rollback := func() {
-		for _, l := range newLinks {
-			l.Close()
-		}
-	}
-
-	// Write — entry probe only.
-	wEntry, err := ex.Uprobe("", s.objs.UprobeGoTlsWriteEntry,
-		&link.UprobeOptions{Address: writeOff})
-	if err != nil {
-		return fmt.Errorf("uprobe go_tls_write entry (off=0x%x): %w", writeOff, err)
-	}
-	newLinks = append(newLinks, wEntry)
-
-	// Read — entry probe.
-	rEntry, err := ex.Uprobe("", s.objs.UprobeGoTlsReadEntry,
-		&link.UprobeOptions{Address: readOff})
-	if err != nil {
-		rollback()
-		return fmt.Errorf("uprobe go_tls_read entry (off=0x%x): %w", readOff, err)
-	}
-	newLinks = append(newLinks, rEntry)
-
-	// Read — one uprobe per RET instruction (safe alternative to uretprobe).
-	for _, retOff := range readRetOffs {
-		rRet, err := ex.Uprobe("", s.objs.UprobeGoTlsReadRet,
-			&link.UprobeOptions{Address: retOff})
-		if err != nil {
-			rollback()
-			return fmt.Errorf("uprobe go_tls_read ret (off=0x%x): %w", retOff, err)
-		}
-		newLinks = append(newLinks, rRet)
-	}
-
-	s.links = append(s.links, newLinks...)
-	log.Printf("[SSL] attached Go TLS uprobe: %s (write=0x%x read=0x%x, %d ret probes)",
-		exePath, writeOff, readOff, len(readRetOffs))
-	return nil
-}
-
 func (s *SSLLoader) shouldAttemptOpenSSL(path string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -451,12 +390,6 @@ func (s *SSLLoader) shouldAttemptGoTLS(path string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.goTLS.shouldAttempt(path, now)
-}
-
-func (s *SSLLoader) markGoTLSAttached(path string, now time.Time) attachRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.goTLS.markAttached(path, now)
 }
 
 func (s *SSLLoader) markGoTLSFailed(path string, reason attachReason, err error, now time.Time) attachRecord {
@@ -568,7 +501,9 @@ func (p *ProcScanner) scan() {
 			p.scanMapsForSSL(pid)
 		}
 		if p.traceGoTLS {
-			p.scanExeForGoTLS(pid, exePath)
+			if err := p.loader.AttachGoTLS("/proc/" + pid + "/exe"); err != nil {
+				log.Printf("[SSL] Go TLS attach skipped pid=%s: %v", pid, err)
+			}
 		}
 	}
 }
@@ -635,35 +570,6 @@ func (p *ProcScanner) scanMapsForSSL(pid string) {
 	}
 }
 
-// scanExeForGoTLS reads /proc/<pid>/exe, attempts ELF symbol lookup for
-// crypto/tls symbols, and attaches uprobes if found.
-func (p *ProcScanner) scanExeForGoTLS(pid, exePath string) {
-	attachPath := resolveProcRootPath(pid, exePath)
-
-	now := time.Now()
-	if !p.loader.shouldAttemptGoTLS(attachPath, now) {
-		return
-	}
-
-	writeOff, readOff, readRetOffs, err := findGoTLSOffsets(attachPath)
-	if err != nil {
-		rec := p.loader.markGoTLSFailed(attachPath, classifySymbolError(err), err, now)
-		if shouldLogAttachFailure(rec) {
-			log.Printf("[SSL] GoTLS attach skipped path=%s reason=%s attempts=%d next_retry=%s err=%v",
-				attachPath, rec.Reason, rec.Attempts, rec.NextRetry.Format(time.RFC3339), err)
-		}
-		return
-	}
-
-	if err := p.loader.AttachGoTLS(attachPath, writeOff, readOff, readRetOffs); err != nil {
-		rec := p.loader.markGoTLSFailed(attachPath, classifyAttachError(err), err, now)
-		log.Printf("[SSL] GoTLS attach failed path=%s reason=%s attempts=%d next_retry=%s err=%v",
-			attachPath, rec.Reason, rec.Attempts, rec.NextRetry.Format(time.RFC3339), err)
-		return
-	}
-	p.loader.markGoTLSAttached(attachPath, time.Now())
-}
-
 func isNumericDir(s string) bool {
 	if len(s) == 0 {
 		return false
@@ -677,59 +583,6 @@ func isNumericDir(s string) bool {
 }
 
 // ─── ELF symbol helpers ──────────────────────────────────────────
-
-// findGoTLSOffsets opens a Go ELF binary and returns:
-//   - writeOff: file offset of crypto/tls.(*Conn).Write entry
-//   - readOff:  file offset of crypto/tls.(*Conn).Read entry
-//   - readRetOffs: file offsets of every RET instruction inside Read
-//     (used to attach uprobe at each return point instead of uretprobe,
-//     avoiding the Go copystack crash caused by uretprobe's stack patching)
-func findGoTLSOffsets(path string) (writeOff, readOff uint64, readRetOffs []uint64, err error) {
-	f, err := elf.Open(path)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	defer f.Close()
-
-	syms, err := f.Symbols()
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("no symbol table in %s: %w", path, err)
-	}
-
-	var writeVA, readVA, readSize uint64
-	for _, sym := range syms {
-		switch sym.Name {
-		case "crypto/tls.(*Conn).Write":
-			writeVA = sym.Value
-		case "crypto/tls.(*Conn).Read":
-			readVA = sym.Value
-			readSize = sym.Size
-		}
-		if writeVA != 0 && readVA != 0 {
-			break
-		}
-	}
-
-	if writeVA == 0 || readVA == 0 {
-		return 0, 0, nil, fmt.Errorf("crypto/tls symbols not found in %s", path)
-	}
-
-	writeOff, err = vaToFileOffset(f, writeVA)
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("write VA 0x%x → file offset: %w", writeVA, err)
-	}
-	readOff, err = vaToFileOffset(f, readVA)
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("read VA 0x%x → file offset: %w", readVA, err)
-	}
-
-	readRetOffs, err = findRetOffsets(path, readOff, readSize, f.Machine)
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("read RET offsets: %w", err)
-	}
-
-	return writeOff, readOff, readRetOffs, nil
-}
 
 // findRetOffsets reads the function body at startOff (file offset) of the
 // given size and returns the file offsets of every RET instruction.

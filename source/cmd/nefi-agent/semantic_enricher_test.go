@@ -588,8 +588,9 @@ func TestTraceProtocolAllowedOptInGates(t *testing.T) {
 	if !traceProtocolAllowed(model.ProtoTLS, agentConfig{enableOpenSSLUprobe: true}) {
 		t.Fatal("TLS should be allowed when OpenSSL uprobes are enabled")
 	}
-	if !traceProtocolAllowed(model.ProtoTLS, agentConfig{dangerouslyEnableGoTLSUprobe: true}) {
-		t.Fatal("TLS should be allowed when Go TLS uprobes are enabled")
+	if traceProtocolAllowed(model.ProtoTLS, agentConfig{dangerouslyEnableGoTLSUprobe: true}) ||
+		!traceProtocolAllowed(model.ProtoTLS, agentConfig{dangerouslyEnableGoTLSUprobe: true, trackTCP: true}) {
+		t.Fatal("Go TLS requires both opt-in and connection tracking")
 	}
 	if !traceProtocolAllowed(model.ProtoGRPCHeader, agentConfig{enableGRPCUprobe: true}) {
 		t.Fatal("gRPC header events should be allowed when gRPC uprobes are enabled")

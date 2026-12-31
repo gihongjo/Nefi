@@ -80,3 +80,36 @@ Go 1.27.5 단일 CPU, 150ms, ABBA 3회 중앙값. `BenchmarkStreamReuse`는 연�
 | 재사용 HMSG | 352 (5) | 352 (5) |
 | 새 파서 HMSG, 헤더 64B | 1,504 (6) | 352 (5) |
 | 새 파서 HMSG, 헤더 16KiB | 1,512 (6) | 360 (5) |
+
+## Step 18: Go TLS 연결 식별
+
+`--track-tcp`와 `--dangerously-enable-gotls-uprobe`가 모두 켜진 경우에만
+실험 경로를 사용한다. TLS 대상 선택과 PID·cgroup 허용 정책도 적용한다.
+직접 연결한 `*net.TCPConn`의 핸드셰이크부터 관측해야 한다. 실행 파일의 실제
+`net.(*TCPConn).Read` 주소와 인터페이스 메서드 주소를 비교하며, FD만 보고
+기존 요청과 연결하지 않는다. Close에서 바인딩을 지우고 새 핸드셰이크에 새
+세대를 부여한다. 래퍼, 파이프, 기존 연결, 심볼이 제거된 파일, PIE는 제외한다.
+
+대상은 Go 1.25~1.27의 Linux amd64·arm64 일반 실행 파일이다. amd64에서는
+명령어 길이를 해석하고 arm64에서는 4바이트 정렬을 확인해 Read/Write의 RET에만
+반환 검사용 uprobe를 붙인다. 해석 오류가 있으면 해당 실행 파일의 연결을 건너뛴다.
+고루틴과 방향별로 호출 시작을 저장하고 반환한 바이트 수가 양수일 때만 순번을
+부여한다. ABI에 의존하므로 다른 버전은 별도 검증이 필요하다.
+
+격리된 검증에서 동일 바이너리의 허용·미허용 프로세스를 따로 실행한다.
+두 번의 실제 TLS 연결에서 204 응답, 호출 순서, 연결 세대 및 종료 후 실패한
+쓰기 제외를 확인한다. 테스트는 외부 서비스 없이 루프백으로 실행한다.
+
+```sh
+python3 -B support/scripts/ci/test-live-capture.py --context lab --tcp --openssl-client \
+  --gotls go1.25.0 --gotls go1.26.12 --gotls go1.27.5 \
+  --count 5 k8s-worker01 k8s-worker02
+```
+
+`--openssl-client`는 네이티브 C 컴파일러와 정적 libssl/libcrypto가 필요하다.
+Linux 6.8 amd64 워커 01/02에서 Go 세 버전과 OpenSSL 3.0.13의 실제
+`SSL_write`·`SSL_read`를 포함한 5회 합산이 각각 31.70초, 30.98초로 기존
+90초 안에 통과했다. 각 버전에서 허용 PID의 두 연결은 각각 한 거래로
+완료됐으며 차단 PID는 0건이었다. 부분 성공(100B 중 37B)과 0B 반환은
+별도 ABI 합성 검사다. ARM64는 교차 빌드·오브젝트 검사 범위다.
+로딩 비용 비교는 [독립 정답 검증](capture-ground-truth.ko.md)을 참조한다.

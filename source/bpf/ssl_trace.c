@@ -105,7 +105,7 @@ struct ssl_buf_args_t {
 	u64 ssl;
 	u64 binding;
 	u32 fd;
-	u32 _pad;
+	u32 go;
 };
 
 struct ssl_syscall_fd_t {
@@ -124,7 +124,7 @@ struct ssl_pid_socket_t {
 
 struct ssl_conn_key_t {
 	u32 pid;
-	u32 _pad;
+	u32 go;
 	u64 ssl;
 };
 
@@ -294,14 +294,24 @@ struct {
 	__type(value, struct ssl_pid_socket_t);
 } ssl_cgroup_child_sockets SEC(".maps");
 
-// Go TLS: slice data pointer saved between Read entry and ret uprobe.
-// Write does not need a map — the full buffer is available at entry.
+// Goroutines may migrate between threads while blocked on TLS.
+struct go_call_key {
+	u64 g;
+	u32 pid;
+	u32 read;
+};
+struct go_call {
+	struct ssl_buf_args_t args;
+	u64 size;
+	u64 stack_offset;
+};
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 8192);
-	__type(key, u64);
-	__type(value, struct ssl_buf_args_t);
-} active_go_tls_read_args SEC(".maps");
+	__type(key, struct go_call_key);
+	__type(value, struct go_call);
+} active_go_tls_calls SEC(".maps");
 
 static __always_inline int is_allowed_pid(u32 pid)
 {
@@ -356,11 +366,13 @@ static __always_inline void count_ssl(long ret)
 
 #if defined(__TARGET_ARCH_x86)
   // amd64: Go ABI uses AX/BX/CX/DI for first 4 integer args
+  #define GO_G(ctx)     ((ctx)->r14)
   #define GO_ARG1(ctx)  ((ctx)->rbx)  // b.data (2nd arg after receiver)
   #define GO_ARG2(ctx)  ((ctx)->rcx)  // b.len  (3rd arg)
   #define GO_RC0(ctx)   ((ctx)->rax)  // return n
 #else
   // arm64 (and others): Go ABI coincides with C ABI for these positions
+  #define GO_G(ctx)     (((struct user_pt_regs *)(ctx))->regs[28])
   #define GO_ARG1(ctx)  PT_REGS_PARM2(ctx)  // b.data
   #define GO_ARG2(ctx)  PT_REGS_PARM3(ctx)  // b.len
   #define GO_RC0(ctx)   PT_REGS_RC(ctx)     // return n
@@ -448,11 +460,11 @@ static __always_inline int emit_ssl_event(u64 buf_addr, long bytes, u8 direction
 	if (!is_allowed_target(pid))
 		return 0;
 
-	// An OpenSSL binding counts successful plaintext calls, not TCP bytes.
+	// A TLS binding counts successful plaintext calls, not TCP bytes.
 	// Advance before output so a lost record breaks the next correlation.
 	u64 generation = 0, ordinal = 0;
 	if (args) {
-		struct ssl_conn_key_t key = {.pid = pid, .ssl = args->ssl};
+		struct ssl_conn_key_t key = {.pid = pid, .go = args->go, .ssl = args->ssl};
 		struct ssl_binding_t *v = bpf_map_lookup_elem(&ssl_conn_fds, &key);
 		if (v && v->fd == fd) {
 			if (args->binding && args->binding != v->generation)
@@ -775,64 +787,6 @@ int tp_sys_enter_ssl_recvmsg(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
-// ─── Go TLS: crypto/tls.(*Conn).Write ───────────────────────────
-// Signature (Go register ABI): func (c *Conn) Write(b []byte) (int, error)
-//   GO_ARG1 = b.data (slice data pointer — the plaintext bytes)
-//   GO_ARG2 = b.len
-//
-// Write의 경우 plaintext 버퍼와 길이가 entry 시점에 이미 레지스터에 있으므로
-// uretprobe 없이 entry probe에서 즉시 emit한다.
-
-SEC("uprobe/go_tls_write")
-int uprobe_go_tls_write_entry(struct pt_regs *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	if (!is_allowed_target(pid))
-		return 0;
-
-	u64 buf = GO_ARG1(ctx);
-	long len = (long)GO_ARG2(ctx);
-	emit_ssl_event(buf, len, 0, 0, 0);
-	return 0;
-}
-
-// ─── Go TLS: crypto/tls.(*Conn).Read ────────────────────────────
-// Signature (Go register ABI): func (c *Conn) Read(b []byte) (int, error)
-//   GO_ARG1 = b.data (slice data pointer — buffer for decrypted bytes)
-//   GO_RC0  = n (bytes read, at return)
-//
-// Read는 실제 읽은 바이트 수(n)가 리턴값이므로 두 단계로 처리한다:
-//   entry: 버퍼 포인터를 맵에 저장
-//   ret  : RET 명령어에 직접 부착한 uprobe에서 n을 읽고 emit
-//          (uretprobe 대신 uprobe를 RET 오프셋에 직접 부착 — Go copystack 크래시 방지)
-
-SEC("uprobe/go_tls_read")
-int uprobe_go_tls_read_entry(struct pt_regs *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	if (!is_allowed_target(pid))
-		return 0;
-
-	struct ssl_buf_args_t a = {};
-	a.buf = GO_ARG1(ctx);
-	bpf_map_update_elem(&active_go_tls_read_args, &id, &a, BPF_ANY);
-	return 0;
-}
-
-// uprobe/go_tls_read_ret: RET 명령어 위치에 직접 부착되는 probe.
-// uretprobe와 달리 스택의 리턴 주소를 교체하지 않으므로 Go 런타임과 충돌하지 않는다.
-SEC("uprobe/go_tls_read_ret")
-int uprobe_go_tls_read_ret(struct pt_regs *ctx)
-{
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct ssl_buf_args_t *a = bpf_map_lookup_elem(&active_go_tls_read_args, &id);
-	if (a && is_allowed_target(pid))
-		emit_ssl_event(a->buf, GO_RC0(ctx), 1, 0, 0);
-	bpf_map_delete_elem(&active_go_tls_read_args, &id);
-	return 0;
-}
+#include "include/nefi_gotls.h"
 
 char LICENSE[] SEC("license") = "GPL";
