@@ -3,7 +3,12 @@
 #define TCP_TRACK (1ULL << 63)
 #define TCP_ENTERED 0xffffffffU
 #define TCP_AMBIGUOUS 0xfffffffeU
-struct sock_common { u8 skc_state; } __attribute__((preserve_access_index));
+struct sock_common {
+	u8 skc_state;
+	u16 skc_family, skc_dport;
+	u32 skc_daddr;
+	struct { u8 bytes[16]; } skc_v6_daddr;
+} __attribute__((preserve_access_index));
 struct sock {
 	struct sock_common __sk_common;
 	int sk_disconnects;

@@ -117,14 +117,6 @@ struct tcp_proof {
 	u32 advanced;
 };
 
-struct args_t {
-	u64 buf; // userspace buffer pointer
-	u64 body; // optional second vector after a 4-byte prefix
-	u32 fd;
-	u32 segment_len; // length of body, or of first vector if unsplit
-	struct tcp_proof tcp;
-};
-
 // Per-connection remote endpoint info (populated on accept/connect).
 struct conn_info_t {
 	u32 remote_ip;   // host byte order
@@ -132,6 +124,16 @@ struct conn_info_t {
 	u8  remote_family;
 	u8  remote_addr[16];
 	u8  _pad;
+};
+
+struct args_t {
+	u64 buf; // userspace buffer pointer
+	u64 body; // optional second vector after a 4-byte prefix
+	u32 fd;
+	u32 segment_len; // length of body, or of first vector if unsplit
+	struct tcp_proof tcp;
+	u64 udp_cookie;
+	struct conn_info_t udp_peer;
 };
 
 static __always_inline int read_conn_info(u64 addr_ptr, struct conn_info_t *ci)
@@ -244,6 +246,7 @@ struct {
 } active_recv_args SEC(".maps");
 
 #include "include/nefi_tcp.h"
+#include "include/nefi_udp.h"
 
 static __always_inline void track_io_args(void *map, u64 id, struct args_t *args)
 {
@@ -1074,7 +1077,15 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 	u8 proto;
 	u8 mtype;
 
-	if (cs && cs->protocol != PROTO_UNKNOWN) {
+	if (a->udp_cookie) {
+		// A datagram is not a stream. In particular a low DNS ID can also
+		// look like an HTTP/2 frame. Never cache this inference on the FD.
+		if (!protocol_enabled(proto_mask, PROTO_DNS) || probe_status ||
+		    (mtype = infer_dns(probe, probe_len)) == MSG_UNKNOWN)
+			return 0;
+		proto = PROTO_DNS;
+		ci = &a->udp_peer;
+	} else if (cs && cs->protocol != PROTO_UNKNOWN) {
 		proto = cs->protocol;
 		mtype = MSG_UNKNOWN;
 	} else {
@@ -1189,7 +1200,11 @@ static __always_inline int emit_event(struct args_t *a, long bytes, u8 direction
 		__builtin_memset(event->remote_addr, 0, sizeof(event->remote_addr));
 	}
 	event->capture = 0;
-	if (proto_mask & TCP_TRACK) {
+	if (a->udp_cookie) {
+		struct tcp_proof *proof = event_proof(event);
+		*proof = (struct tcp_proof){.cookie = a->udp_cookie};
+		event->direction |= 0xc0;
+	} else if (proto_mask & TCP_TRACK) {
 		struct tcp_proof *proof = event_proof(event);
 		*proof = a->tcp;
 		// High bit: the payload cannot be used as a contiguous stream segment.

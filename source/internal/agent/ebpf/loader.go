@@ -130,15 +130,24 @@ func tracepointFormat(event string) ([]byte, error) {
 // EventRecord is owned by one consumer. Reuse it after processing Event;
 // neither Event nor its payload may be retained across ReadInto calls.
 type EventRecord struct {
-	raw   ringbuf.Record
-	Event model.DataEvent
-	TCP   model.TCPProof
-	TLS   model.TLSProof
+	raw       ringbuf.Record
+	Event     model.DataEvent
+	TCP       model.TCPProof
+	TLS       model.TLSProof
+	UDPCookie uint64
 }
 
 func (rec *EventRecord) decode(b []byte) error {
 	rec.TCP = model.TCPProof{}
 	rec.TLS = model.TLSProof{}
+	rec.UDPCookie = 0
+	if len(b) >= 8 && binary.LittleEndian.Uint64(b) == 0xff4e454649000003 {
+		if len(b) < 40+64 || b[40+20] > 1 || b[40+21] != byte(model.ProtoDNS) || binary.LittleEndian.Uint64(b[8:]) == 0 {
+			return errors.New("invalid UDP envelope")
+		}
+		rec.UDPCookie = binary.LittleEndian.Uint64(b[8:])
+		return decodeEvent(&rec.Event, b[40:])
+	}
 	if len(b) >= 8 && binary.LittleEndian.Uint64(b) == 0xff4e454649000002 {
 		if len(b) < 24+64 || b[24+20] > 1 || b[24+21] != byte(model.ProtoTLS) {
 			return errors.New("invalid TLS envelope")

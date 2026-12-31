@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	ciliumebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 )
 
@@ -114,8 +115,13 @@ func (l *Loader) loadGroups(spec *ciliumebpf.CollectionSpec, write string, opts 
 		}
 	}
 	if l.trackTCP {
-		if err := l.attachTCP(spec, main, opts); err != nil {
+		if err := l.attachTransport(spec, main, opts, captureGroup{"tcp", tcpPrograms[:]}); err != nil {
 			return fmt.Errorf("TCP tracking requested but unavailable: %w", err)
+		}
+		for _, g := range udpGroups {
+			if err := l.attachTransport(spec, main, opts, g); err != nil {
+				return err
+			}
 		}
 	}
 	if err := main.Assign(&l.objs); err != nil {
@@ -126,32 +132,58 @@ func (l *Loader) loadGroups(spec *ciliumebpf.CollectionSpec, write string, opts 
 }
 
 var tcpPrograms = [...]string{"tcp_tx_begin", "tcp_tx_end", "tcp_rx_begin", "tcp_rx_end"}
+var udpGroups = []captureGroup{
+	{"udp4", []string{"udp_tx", "udp_rx"}},
+	{"udp6", []string{"udp6_tx", "udp6_rx"}},
+}
 
-// Attach all four hooks before admitting any targets. On failure the caller
-// closes every link, rather than mixing partial evidence with FD correlation.
-func (l *Loader) attachTCP(spec *ciliumebpf.CollectionSpec, main *ciliumebpf.Collection, opts ciliumebpf.ProgramOptions) error {
+// Admit no targets until both directions are attached. A missing optional
+// address family must not leave a one-sided binding.
+func (l *Loader) attachTransport(spec *ciliumebpf.CollectionSpec, main *ciliumebpf.Collection, opts ciliumebpf.ProgramOptions, g captureGroup) error {
 	sub := *spec
-	sub.Programs = make(map[string]*ciliumebpf.ProgramSpec, len(tcpPrograms))
-	for _, name := range tcpPrograms {
+	sub.Programs = make(map[string]*ciliumebpf.ProgramSpec, len(g.hooks))
+	for _, name := range g.hooks {
 		p := spec.Programs[name]
 		if p == nil || p.Type != ciliumebpf.Tracing {
-			return fmt.Errorf("missing TCP program %s", name)
+			return fmt.Errorf("missing tracing program %s", name)
+		}
+		if g.name != "tcp" && p.AttachType == ciliumebpf.AttachTraceFExit && !udpPeerLayout(opts.KernelTypes, p.AttachTo) {
+			l.disableGroup(g.name, fmt.Errorf("unsupported %s peer layout", p.AttachTo))
+			return nil
 		}
 		sub.Programs[name] = p
 	}
 	coll, err := ciliumebpf.NewCollectionWithOptions(&sub, ciliumebpf.CollectionOptions{Programs: opts, MapReplacements: main.Maps})
 	if err != nil {
-		return loadError("tcp", err)
+		if g.name == "tcp" {
+			return loadError(g.name, err)
+		}
+		l.disableGroup(g.name, loadError(g.name, err))
+		return nil
 	}
 	defer coll.Close()
-	for _, name := range tcpPrograms {
-		lnk, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
-		if err != nil {
-			return fmt.Errorf("attach %s: %w", name, err)
-		}
-		l.links = append(l.links, lnk)
+	return l.attachGroup(g, func(name string) (io.Closer, error) {
+		return link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
+	})
+}
+
+// Some older kernels have a separate noblock argument before flags. Never
+// interpret a flags word as the output address-length pointer.
+func udpPeerLayout(spec *btf.Spec, name string) bool {
+	var fn *btf.Func
+	if spec == nil || spec.TypeByName(name, &fn) != nil {
+		return false
 	}
-	return nil
+	proto, ok := fn.Type.(*btf.FuncProto)
+	if !ok || len(proto.Params) != 5 {
+		return false
+	}
+	ptr, ok := btf.UnderlyingType(proto.Params[4].Type).(*btf.Pointer)
+	if !ok {
+		return false
+	}
+	n, ok := btf.UnderlyingType(ptr.Target).(*btf.Int)
+	return ok && n.Size == 4
 }
 
 func (l *Loader) disableGroup(name string, err error) {
@@ -173,7 +205,7 @@ func (l *Loader) attachGroup(g captureGroup, attach func(string) (io.Closer, err
 			rollback = errors.Join(rollback, prev.Close())
 		}
 		l.links = l.links[:start]
-		if g.name == "main" || rollback != nil {
+		if g.name == "main" || g.name == "tcp" || rollback != nil {
 			return errors.Join(err, rollback)
 		}
 		l.disableGroup(g.name, err)

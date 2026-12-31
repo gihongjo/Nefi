@@ -3,8 +3,26 @@ package main
 import (
 	"testing"
 
+	agentebpf "github.com/gihongjo/nefi/internal/agent/ebpf"
 	"github.com/gihongjo/nefi/internal/model"
 )
+
+func TestDNSReuseAcrossSockets(t *testing.T) {
+	e := newSemanticEnricher()
+	frame := func(cookie, ts uint64, dir byte) uint64 {
+		ev := dataEventWithPayload(model.ProtoDNS, 1, 8, ts, dnsSemanticPayload(0, uint16(dir)<<15, "a.test", 1))
+		ev.RemoteIP, ev.RemotePort, ev.Direction = 0x7f000001, 53, dir
+		return e.enrichRecord(&agentebpf.EventRecord{Event: *ev, UDPCookie: cookie}, "pod").LatencyNs
+	}
+	frame(1, 10, 0)
+	if frame(2, 20, 1) != 0 || frame(0, 30, 1) != 0 {
+		t.Fatal("paired reply across FD reuse or missing socket identity")
+	}
+	frame(2, 40, 0)
+	if frame(2, 43, 1) != 3 {
+		t.Fatal("old socket made a fresh query ambiguous")
+	}
+}
 
 func TestDNSIDReuse(t *testing.T) {
 	e := newSemanticEnricher()

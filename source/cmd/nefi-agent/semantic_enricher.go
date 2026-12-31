@@ -315,7 +315,7 @@ func (e *semanticEnricher) enrich(ev *model.DataEvent, podName string) agentgrpc
 	case model.ProtoGRPCHeader:
 		return e.enrichGRPCHeader(ev, podName)
 	case model.ProtoDNS:
-		return e.enrichDNS(ev, podName)
+		return e.enrichDNS(ev, podName, 0)
 	case model.ProtoRedis:
 		return e.enrichRedis(ev, podName)
 	case model.ProtoPgSQL:

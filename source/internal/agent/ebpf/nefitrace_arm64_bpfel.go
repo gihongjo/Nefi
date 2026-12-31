@@ -26,6 +26,8 @@ type nefiTraceArgsT struct {
 		Generation uint32
 		Advanced   uint32
 	}
+	UdpCookie uint64
+	UdpPeer   nefiTraceConnInfoT
 }
 
 type nefiTraceBodyStatsT struct {
@@ -141,6 +143,10 @@ type nefiTraceProgramSpecs struct {
 	TpSysExitAccept4   *ebpf.ProgramSpec `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.ProgramSpec `ebpf:"tp_sys_exit_read"`
 	TpSysExitWrite     *ebpf.ProgramSpec `ebpf:"tp_sys_exit_write"`
+	Udp6Rx             *ebpf.ProgramSpec `ebpf:"udp6_rx"`
+	Udp6Tx             *ebpf.ProgramSpec `ebpf:"udp6_tx"`
+	UdpRx              *ebpf.ProgramSpec `ebpf:"udp_rx"`
+	UdpTx              *ebpf.ProgramSpec `ebpf:"udp_tx"`
 }
 
 // nefiTraceMapSpecs contains maps before they are loaded into the kernel.
@@ -257,6 +263,10 @@ type nefiTracePrograms struct {
 	TpSysExitAccept4   *ebpf.Program `ebpf:"tp_sys_exit_accept4"`
 	TpSysExitRead      *ebpf.Program `ebpf:"tp_sys_exit_read"`
 	TpSysExitWrite     *ebpf.Program `ebpf:"tp_sys_exit_write"`
+	Udp6Rx             *ebpf.Program `ebpf:"udp6_rx"`
+	Udp6Tx             *ebpf.Program `ebpf:"udp6_tx"`
+	UdpRx              *ebpf.Program `ebpf:"udp_rx"`
+	UdpTx              *ebpf.Program `ebpf:"udp_tx"`
 }
 
 func (p *nefiTracePrograms) Close() error {
@@ -284,6 +294,10 @@ func (p *nefiTracePrograms) Close() error {
 		p.TpSysExitAccept4,
 		p.TpSysExitRead,
 		p.TpSysExitWrite,
+		p.Udp6Rx,
+		p.Udp6Tx,
+		p.UdpRx,
+		p.UdpTx,
 	)
 }
 

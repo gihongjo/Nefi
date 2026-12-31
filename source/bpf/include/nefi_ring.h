@@ -58,7 +58,7 @@ static __always_inline long submit_record(struct data_event_t *event, u32 len)
 #ifdef TCP_ENVELOPE
 	if (event->direction & 0x80) {
 		struct tcp_record *rec = tcp_record_of(event);
-		rec->magic = 0xff4e454649000001ULL;
+		rec->magic = event->direction & 0x40 ? 0xff4e454649000003ULL : 0xff4e454649000001ULL;
 		event->direction &= 1;
 		return bpf_ringbuf_output(&events, rec, __builtin_offsetof(struct tcp_record, event) + len, 0);
 	}

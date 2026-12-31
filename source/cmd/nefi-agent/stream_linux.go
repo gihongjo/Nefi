@@ -1,12 +1,23 @@
 package main
 
 import (
+	"time"
+
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
+	agentebpf "github.com/gihongjo/nefi/internal/agent/ebpf"
 	agentgrpc "github.com/gihongjo/nefi/internal/agent/grpc"
 	"github.com/gihongjo/nefi/internal/agent/stream"
 	"github.com/gihongjo/nefi/internal/model"
 	"github.com/gihongjo/nefi/internal/semantic/redisparse"
 )
+
+func (e *semanticEnricher) enrichRecord(rec *agentebpf.EventRecord, pod string) agentgrpc.EventMetadata {
+	if rec.UDPCookie != 0 {
+		e.cleanupIfNeeded(time.Now())
+		return e.enrichDNS(&rec.Event, pod, rec.UDPCookie)
+	}
+	return e.enrichCapture(&rec.Event, pod, rec.TCP)
+}
 
 // Never fall back to an FD cache for an unverified segment on a tracked
 // source. Uprobe and decoded gRPC records have no TCP envelope.

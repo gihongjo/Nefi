@@ -34,3 +34,22 @@ func TestTCPEnvelopeIsProducerLocal(t *testing.T) {
 		t.Fatal("TLS record inherited previous TCP identity")
 	}
 }
+
+func TestUDPCookieIsProducerLocal(t *testing.T) {
+	wire := make([]byte, 104+12)
+	binary.LittleEndian.PutUint64(wire, 0xff4e454649000003)
+	binary.LittleEndian.PutUint32(wire[56:], 12)
+	wire[61] = byte(model.ProtoDNS)
+	var r EventRecord
+	if r.decode(wire) == nil {
+		t.Fatal("accepted missing UDP cookie")
+	}
+	binary.LittleEndian.PutUint64(wire[8:], 42)
+	if r.decode(wire) != nil || r.UDPCookie != 42 || r.TCP.Present {
+		t.Fatal("wrong datagram identity")
+	}
+	wire[61] = byte(model.ProtoHTTP2)
+	if r.decode(wire) == nil || r.decode(wire[40:]) != nil || r.UDPCookie != 0 {
+		t.Fatal("non-DNS record inherited datagram identity")
+	}
+}

@@ -12,6 +12,7 @@ import (
 // Multiple questions may share a 16-bit ID on the same socket. Include the
 // complete question, peer and request direction rather than overwriting one.
 type semanticDNSKey struct {
+	cookie                       uint64
 	podName, remoteAddr, name    string
 	pid, fd, remoteIP            uint32
 	id, remotePort, qtype, class uint16
@@ -28,7 +29,7 @@ func (e *semanticEnricher) setDNS(key semanticDNSKey, entry semanticDNSEntry) {
 	e.dnsCache[key] = entry
 }
 
-func (e *semanticEnricher) enrichDNS(ev *model.DataEvent, podName string) agentgrpc.EventMetadata {
+func (e *semanticEnricher) enrichDNS(ev *model.DataEvent, podName string, cookie uint64) agentgrpc.EventMetadata {
 	q := dnsparse.Parse(ev.Payload())
 	if q == nil {
 		return agentgrpc.EventMetadata{}
@@ -54,7 +55,7 @@ func (e *semanticEnricher) enrichDNS(ev *model.DataEvent, podName string) agentg
 	if q.ParsePartial || q.Truncated || strings.Contains(q.QueryName, "?") || ev.Direction > 1 || ev.RemotePort == 0 {
 		return md
 	}
-	key := semanticDNSKey{podName: podName, pid: ev.PID, fd: ev.FD, remoteIP: ev.RemoteIP, remoteAddr: ev.RemoteAddressString(), remotePort: ev.RemotePort,
+	key := semanticDNSKey{cookie: cookie, podName: podName, pid: ev.PID, fd: ev.FD, remoteIP: ev.RemoteIP, remoteAddr: ev.RemoteAddressString(), remotePort: ev.RemotePort,
 		id: q.ID, name: q.QueryName, qtype: q.QType, class: q.QClass, direction: ev.Direction}
 	if key.remoteAddr == "" {
 		return md

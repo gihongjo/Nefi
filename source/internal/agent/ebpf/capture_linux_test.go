@@ -61,7 +61,7 @@ func liveCapture(t *testing.T, partial bool) {
 	defer l.Close()
 	links, header := 24, 64
 	if tracking {
-		links, header = 28, 104
+		links, header = 32, 104
 	}
 	if !slices.Equal(l.UnavailableGroups(), want) || len(l.links) != links-4*len(want) {
 		t.Fatalf("unavailable=%v links=%d, expected unavailable=%v", l.UnavailableGroups(), len(l.links), want)

@@ -599,7 +599,7 @@ func readEvents(cfg agentConfig, loader *agentebpf.Loader, sender *agentgrpc.Sen
 		// Only consult /proc for allowed events missing a socket endpoint.
 		// gRPC header FDs are stream IDs.
 		remoteAddr := event.RemoteAddressString()
-		if event.Protocol != model.ProtoGRPCHeader && remoteAddr == "" && event.FD != 0 {
+		if event.Protocol != model.ProtoGRPCHeader && record.UDPCookie == 0 && remoteAddr == "" && event.FD != 0 {
 			if endpoint, ok := agentebpf.FDRemoteEndpoint(event.PID, event.FD); ok {
 				event.RemoteIP = endpoint.RemoteIP
 				event.RemoteFamily = endpoint.RemoteFamily
@@ -643,7 +643,7 @@ func readEvents(cfg agentConfig, loader *agentebpf.Loader, sender *agentgrpc.Sen
 			if cfg.trackTCP && event.Protocol == model.ProtoTLS {
 				semanticMetadata = streamMetadata(semanticParser.streams.FeedTLS(event, record.TLS))
 			} else {
-				semanticMetadata = semanticParser.enrichCapture(event, podName, record.TCP)
+				semanticMetadata = semanticParser.enrichRecord(&record, podName)
 			}
 			if !shouldSendTraceEvent(event.Protocol, semanticMetadata) {
 				recordFilteredSemanticCandidate(filteredSemanticCandidates, event)

@@ -44,13 +44,17 @@ func TestCaptureCompatibilityMatrix(t *testing.T) {
 						delete(hooks, hook)
 					}
 				}
-				for _, name := range tcpPrograms {
+				tracing := slices.Clone(tcpPrograms[:])
+				for _, g := range udpGroups {
+					tracing = append(tracing, g.hooks...)
+				}
+				for _, name := range tracing {
 					if p := spec.Programs[name]; p == nil || p.Type != ciliumebpf.Tracing {
 						t.Fatalf("missing tracing hook %s", name)
 					}
 				}
 				for _, p := range spec.Programs {
-					if slices.Contains(tcpPrograms[:], p.Name) {
+					if slices.Contains(tracing, p.Name) {
 						continue
 					}
 					hook := strings.TrimPrefix(p.SectionName, "tracepoint/")
@@ -73,7 +77,8 @@ func (c testClose) Close() error { return c() }
 
 func TestCaptureGroupRollback(t *testing.T) {
 	for _, write := range []string{"syscalls/sys_enter_write", "raw_syscalls/sys_enter"} {
-		for _, group := range captureGroups(write) {
+		groups := append(captureGroups(write), captureGroup{"tcp", tcpPrograms[:]})
+		for _, group := range append(groups, udpGroups...) {
 			for _, fail := range group.hooks {
 				t.Run(write+"/"+fail, func(t *testing.T) {
 					var l Loader
@@ -91,7 +96,7 @@ func TestCaptureGroupRollback(t *testing.T) {
 						t.Fatal("partial group still active")
 					}
 					switch group.name {
-					case "readv/writev", "sendmsg/recvmsg", "sendto/recvfrom":
+					case "readv/writev", "sendmsg/recvmsg", "sendto/recvfrom", "udp4", "udp6":
 						if err != nil || !slices.Equal(l.UnavailableGroups(), []string{group.name}) {
 							t.Fatalf("incorrect degradation: %v %v", l.UnavailableGroups(), err)
 						}
