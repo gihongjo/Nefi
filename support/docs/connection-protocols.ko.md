@@ -3,6 +3,8 @@
 [Step 1~7](connection-steps.ko.md)의 선택 설정 `--track-tcp`를 이어서 쓴다.
 프로토콜 허용 정책은 별개다. 연결 추적을 켜는 것만으로 SQL이나 메시지 큐가
 활성화되지는 않는다.
+후속 [Step 15~17](connection-queues-db.ko.md)은 복수 관측 전송과 NATS, MongoDB,
+Cassandra의 연결 추적을 다룬다.
 
 ## 구조와 판정 기준
 
