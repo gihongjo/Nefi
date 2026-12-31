@@ -927,6 +927,13 @@ static __noinline u8 infer_setup(const char *b, u32 n, u64 mask)
 	if (protocol_enabled(mask, PROTO_NATS) && n >= 6 &&
 	    read_big_endian_s32(b) == 0x494e464f && b[4] == ' ' && b[5] == '{')
 		return PROTO_NATS;
+	// Native CQL clients negotiate OPTIONS/STARTUP before the first query.
+	if (protocol_enabled(mask, PROTO_CQL) && n >= 9 &&
+	    (b[0] == 3 || b[0] == 4) && !b[1] && (u8)b[2] < 128) {
+		u32 size = read_big_endian_s32(b + 5);
+		if ((b[4] == 5 && !size) || (b[4] == 1 && size >= 2 && size <= 8183))
+			return PROTO_CQL;
+	}
 	if (protocol_enabled(mask, PROTO_MYSQL) && n >= 6 && (u8)b[0] >= 32 &&
 	    !b[1] && !b[2] && !b[3] && b[4] == 10 && b[5] >= '0' && b[5] <= '9')
 		return PROTO_MYSQL;

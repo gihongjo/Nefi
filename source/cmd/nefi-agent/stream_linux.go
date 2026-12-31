@@ -56,10 +56,7 @@ func streamMetadata(protocol model.Protocol, results stream.Result) agentgrpc.Ev
 			md.SemanticResult = model.SemanticResultObserved
 		}
 		if m.Complete {
-			md.SemanticResult = model.SemanticResultSuccess
-			if m.Code != 0 {
-				md.SemanticResult = model.SemanticResultError
-			}
+			md.SemanticResult = model.CompletedResult(protocol, m.Status, m.Code)
 		}
 	}
 	for _, v := range results.More {

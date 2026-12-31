@@ -6,6 +6,7 @@ package collector
 import (
 	"io"
 	"log"
+	"strconv"
 
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
 	"github.com/gihongjo/nefi/internal/model"
@@ -173,7 +174,7 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 	http := (protocol == model.ProtoHTTP || protocol == model.ProtoHTTP2) && ev.HttpStatus >= 200 && ev.HttpStatus <= 599 && ev.HttpMethod != ""
 	semantic := false
 	switch protocol {
-	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS, model.ProtoMongo:
+	case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS, model.ProtoMongo, model.ProtoCQL:
 		semantic = ev.SemanticProtocol == model.SemanticProtocolLabel(protocol) && model.IsCompletedSemanticResult(ev.SemanticResult)
 	}
 	grpc := protocol == model.ProtoHTTP2 && ev.GrpcStreamId != 0 && model.FilterGRPCPath(ev.GrpcPath) != "" && model.IsValidGRPCStatus(ev.GrpcStatus)
@@ -199,6 +200,9 @@ func cleanResults(ev *nefiv1.TraceEvent) []*nefiv1.AdditionalResult {
 			}
 			r.Resource, r.Status = model.FilterHTTPPath(r.Resource), ""
 		} else {
+			if protocol == model.ProtoCQL && !(r.Status == "OK" && r.StatusCode == 0 || r.StatusCode >= 0 && r.Status == "ERROR_"+strconv.Itoa(int(r.StatusCode))) {
+				return nil
+			}
 			if protocol == model.ProtoNATS && !((r.Operation == "REQUEST" && r.Status == "OK" && r.StatusCode == 0) ||
 				(r.Status == "ERROR" && r.StatusCode > 0 && (r.Operation == "REQUEST" || r.Operation == "MESSAGE" || r.Operation == "ERROR"))) {
 				return nil

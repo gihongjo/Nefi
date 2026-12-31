@@ -64,6 +64,7 @@ var sessions = [256]factory{
 	model.ProtoAMQP:  amqpSession,
 	model.ProtoNATS:  natsSession,
 	model.ProtoMongo: mongoSession,
+	model.ProtoCQL:   cqlSession,
 }
 
 func Supports(protocol model.Protocol) bool { return sessions[protocol] != nil }

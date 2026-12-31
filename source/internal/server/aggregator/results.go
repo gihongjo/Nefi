@@ -52,14 +52,11 @@ func EachResult(ev *nefiv1.TraceEvent, visit func(*nefiv1.TraceEvent)) {
 			} else {
 				v.HttpMethod, v.HttpPath, v.HttpStatus = r.Operation, r.Resource, r.StatusCode
 			}
-		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS, model.ProtoMongo:
+		case model.ProtoRedis, model.ProtoPgSQL, model.ProtoMySQL, model.ProtoKafka, model.ProtoAMQP, model.ProtoNATS, model.ProtoMongo, model.ProtoCQL:
 			v.SemanticProtocol = model.SemanticProtocolLabel(protocol)
 			v.SemanticOperation, v.SemanticResource = r.Operation, r.Resource
 			v.SemanticStatus, v.SemanticStatusCode = r.Status, r.StatusCode
-			v.SemanticResult = uint32(model.SemanticResultSuccess)
-			if r.StatusCode != 0 {
-				v.SemanticResult = uint32(model.SemanticResultError)
-			}
+			v.SemanticResult = uint32(model.CompletedResult(protocol, r.Status, r.StatusCode))
 		default:
 			continue
 		}

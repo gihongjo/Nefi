@@ -79,7 +79,17 @@ func protocolCases() []exchange {
 	}
 	ping := mongo(1, 0, "\x0f\x00\x00\x00\x10ping\x00\x01\x00\x00\x00\x00")
 	pong := mongo(2, 1, "\x0d\x00\x00\x00\x10ok\x00\x01\x00\x00\x00\x00")
+	cql := func(version, op byte, body string) string {
+		return string([]byte{version, 0, 0, 1, op}) + kafka(body)
+	}
+	query := cql(4, 7, kafka("UPDATE demo.items SET n=2 WHERE id=1")+"\x00\x01\x00")
 	return []exchange{
+		{model.ProtoCQL, []wireStep{
+			{false, cql(4, 5, ""), ""}, {true, cql(0x84, 6, "\x00\x00"), ""},
+			{false, cql(4, 1, "\x00\x01\x00\x0bCQL_VERSION\x00\x053.0.0"), ""}, {true, cql(0x84, 2, ""), ""},
+			{false, query[:5], ""}, {false, query[5:], ""},
+			{true, cql(0x84, 8, "\x00\x00\x00\x01"), "UPDATE"},
+		}},
 		{model.ProtoMongo, []wireStep{
 			{false, ping[:16], ""}, {false, ping[16:], ""},
 			{true, pong[:3], ""}, {true, pong[3:], "PING"},

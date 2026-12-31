@@ -98,6 +98,14 @@ func IsCompletedSemanticResult(result uint32) bool {
 	return result == uint32(SemanticResultSuccess) || result == uint32(SemanticResultError)
 }
 
+// Native CQL reserves error code 0x0000 for ServerError.
+func CompletedResult(p Protocol, status string, code int32) SemanticResult {
+	if code != 0 || p == ProtoCQL && status == "ERROR_0" {
+		return SemanticResultError
+	}
+	return SemanticResultSuccess
+}
+
 var protocolRegistry = []ProtocolSpec{
 	{Protocol: ProtoHTTP, SemanticLabel: SemanticProtocolHTTP, DisplayLabel: "HTTP", Category: ProtocolCategoryHTTP, MainTracepoint: true, DefaultEnabled: true, ParserPackage: "internal/semantic/httpparse", RedactionPolicy: ProtocolRedactionPathOnly, OperationResourceKeyLimit: SemanticOperationResourceKeyLimit},
 	{Protocol: ProtoHTTP2, SemanticLabel: SemanticProtocolGRPC, DisplayLabel: "GRPC", Category: ProtocolCategoryGRPC, MainTracepoint: true, DefaultEnabled: true, ParserPackage: "internal/semantic/http2parse", RedactionPolicy: ProtocolRedactionPathOnly, OperationResourceKeyLimit: SemanticOperationResourceKeyLimit},

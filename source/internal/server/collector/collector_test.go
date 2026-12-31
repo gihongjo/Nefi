@@ -7,6 +7,7 @@ import (
 
 	nefiv1 "github.com/gihongjo/nefi/gen/go/nefi/v1"
 	"github.com/gihongjo/nefi/internal/model"
+	"github.com/gihongjo/nefi/internal/server/aggregator"
 	"github.com/gihongjo/nefi/internal/server/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -56,6 +57,29 @@ func TestNATSObservationsAreNotExtraSuccesses(t *testing.T) {
 	ev.AdditionalResults[0].Status = "OBSERVED"
 	if cleanResults(ev) != nil {
 		t.Fatal("promoted NATS observation")
+	}
+}
+
+func TestCoalescedCQLServerError(t *testing.T) {
+	ev := &nefiv1.TraceEvent{Protocol: uint32(model.ProtoCQL), SemanticProtocol: model.SemanticProtocolCassandra,
+		SemanticResult: uint32(model.SemanticResultSuccess), SemanticOperation: "SELECT",
+		AdditionalResults: []*nefiv1.AdditionalResult{{Operation: "INSERT", Status: "ERROR_0", LatencyNs: 11}}}
+	ev.AdditionalResults = cleanResults(ev)
+	var success, failed int
+	aggregator.EachResult(ev, func(result *nefiv1.TraceEvent) {
+		switch model.SemanticResult(result.SemanticResult) {
+		case model.SemanticResultSuccess:
+			success++
+		case model.SemanticResultError:
+			failed++
+		}
+	})
+	if success != 1 || failed != 1 {
+		t.Fatal("zero-valued CQL error lost")
+	}
+	ev.AdditionalResults[0].StatusCode = 1
+	if cleanResults(ev) != nil {
+		t.Fatal("accepted inconsistent CQL error")
 	}
 }
 
