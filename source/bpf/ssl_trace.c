@@ -108,6 +108,12 @@ struct ssl_buf_args_t {
 	u32 go;
 };
 
+struct openssl_call {
+	struct ssl_buf_args_t args;
+	u64 capacity;
+	u64 count_ptr; // SSL_{read,write}_ex return success, not a byte count
+};
+
 struct ssl_syscall_fd_t {
 	u32 fd;
 	u8 seen;
@@ -234,7 +240,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 8192);
 	__type(key, u64);  // pid_tgid
-	__type(value, struct ssl_buf_args_t);
+	__type(value, struct openssl_call);
 } active_ssl_write_args SEC(".maps");
 
 // OpenSSL: buf pointer saved between SSL_read entry and ret
@@ -242,7 +248,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 8192);
 	__type(key, u64);
-	__type(value, struct ssl_buf_args_t);
+	__type(value, struct openssl_call);
 } active_ssl_read_args SEC(".maps");
 
 // OpenSSL exposes the socket descriptor through SSL_set_fd(). Track it by
@@ -604,85 +610,84 @@ int uprobe_ssl_free(struct pt_regs *ctx)
 	return 0;
 }
 
-// ─── OpenSSL: SSL_write ──────────────────────────────────────────
-// Signature: int SSL_write(SSL *ssl, const void *buf, int num)
-//   PARM1 = ssl (used to recover fd)
-//   PARM2 = buf (plaintext to encrypt)
-//   PARM3 = num
-//   RC    = bytes written (on ret)
-
-SEC("uprobe/SSL_write")
-int uprobe_ssl_write_entry(struct pt_regs *ctx)
+// OpenSSL: the _ex variants have an additional size_t * argument. The
+// entry link's cookie selects the ABI; only dereference it after success.
+static __always_inline int openssl_enter(struct pt_regs *ctx, void *calls)
 {
 	u64 id = bpf_get_current_pid_tgid();
 	u32 pid = id >> 32;
 	if (!is_allowed_target(pid))
 		return 0;
 
-	struct ssl_buf_args_t a = {};
-	a.buf = PT_REGS_PARM2(ctx);
-	a.ssl = PT_REGS_PARM1(ctx);
-	a.fd = ssl_fd(pid, &a);
-	start_ssl_syscall_fd_discovery(id, a.fd);
-	bpf_map_update_elem(&active_ssl_write_args, &id, &a, BPF_ANY);
+	struct openssl_call call = {};
+	call.args.buf = PT_REGS_PARM2(ctx);
+	call.args.ssl = PT_REGS_PARM1(ctx);
+	call.capacity = PT_REGS_PARM3(ctx);
+	if (bpf_get_attach_cookie(ctx)) {
+		call.count_ptr = PT_REGS_PARM4(ctx);
+		if (!call.count_ptr) {
+			bpf_map_delete_elem(calls, &id);
+			return 0;
+		}
+	}
+	call.args.fd = ssl_fd(pid, &call.args);
+	start_ssl_syscall_fd_discovery(id, call.args.fd);
+	if (bpf_map_update_elem(calls, &id, &call, BPF_ANY))
+		invalidate_ssl_fd(pid, call.args.ssl);
 	return 0;
+}
+
+static __always_inline int openssl_exit(struct pt_regs *ctx, void *calls, u8 read)
+{
+	u64 id = bpf_get_current_pid_tgid();
+	u32 pid = id >> 32;
+	struct openssl_call *call = bpf_map_lookup_elem(calls, &id);
+	if (!call || !is_allowed_target(pid)) {
+		bpf_map_delete_elem(&active_ssl_syscall_fds, &id);
+		goto done;
+	}
+	struct ssl_buf_args_t *a = &call->args;
+	u32 fd = finish_ssl_syscall_fd_discovery(id, pid, a->ssl, a->fd);
+	int rc = (int)PT_REGS_RC(ctx);
+	if (fd <= 2 || rc <= 0)
+		goto done;
+	u64 n = rc;
+	if (call->count_ptr && (rc != 1 ||
+	    bpf_probe_read_user(&n, sizeof(n), (void *)call->count_ptr)))
+		goto lost;
+	if (n > call->capacity || n > 0xffffffffULL)
+		goto lost;
+	emit_ssl_event(a->buf, n, read, fd, a);
+	goto done;
+lost:
+	invalidate_ssl_fd(pid, a->ssl);
+done:
+	bpf_map_delete_elem(calls, &id);
+	return 0;
+}
+
+SEC("uprobe/SSL_write")
+int uprobe_ssl_write_entry(struct pt_regs *ctx)
+{
+	return openssl_enter(ctx, &active_ssl_write_args);
 }
 
 SEC("uretprobe/SSL_write")
 int uretprobe_ssl_write(struct pt_regs *ctx)
 {
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct ssl_buf_args_t *a = bpf_map_lookup_elem(&active_ssl_write_args, &id);
-	if (a && is_allowed_target(pid)) {
-		u32 fd = finish_ssl_syscall_fd_discovery(id, pid, a->ssl, a->fd);
-		if (fd > 2)
-			emit_ssl_event(a->buf, (int)PT_REGS_RC(ctx), 0, fd, a);
-	} else {
-		bpf_map_delete_elem(&active_ssl_syscall_fds, &id);
-	}
-	bpf_map_delete_elem(&active_ssl_write_args, &id);
-	return 0;
+	return openssl_exit(ctx, &active_ssl_write_args, 0);
 }
-
-// ─── OpenSSL: SSL_read ───────────────────────────────────────────
-// Signature: int SSL_read(SSL *s, void *buf, int num)
-//   PARM1 = ssl (used to recover fd)
-//   PARM2 = buf (decrypted data destination)
-//   RC    = bytes read (on ret)
 
 SEC("uprobe/SSL_read")
 int uprobe_ssl_read_entry(struct pt_regs *ctx)
 {
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	if (!is_allowed_target(pid))
-		return 0;
-
-	struct ssl_buf_args_t a = {};
-	a.buf = PT_REGS_PARM2(ctx);
-	a.ssl = PT_REGS_PARM1(ctx);
-	a.fd = ssl_fd(pid, &a);
-	start_ssl_syscall_fd_discovery(id, a.fd);
-	bpf_map_update_elem(&active_ssl_read_args, &id, &a, BPF_ANY);
-	return 0;
+	return openssl_enter(ctx, &active_ssl_read_args);
 }
 
 SEC("uretprobe/SSL_read")
 int uretprobe_ssl_read(struct pt_regs *ctx)
 {
-	u64 id = bpf_get_current_pid_tgid();
-	u32 pid = id >> 32;
-	struct ssl_buf_args_t *a = bpf_map_lookup_elem(&active_ssl_read_args, &id);
-	if (a && is_allowed_target(pid)) {
-		u32 fd = finish_ssl_syscall_fd_discovery(id, pid, a->ssl, a->fd);
-		if (fd > 2)
-			emit_ssl_event(a->buf, (int)PT_REGS_RC(ctx), 1, fd, a);
-	} else {
-		bpf_map_delete_elem(&active_ssl_syscall_fds, &id);
-	}
-	bpf_map_delete_elem(&active_ssl_read_args, &id);
-	return 0;
+	return openssl_exit(ctx, &active_ssl_read_args, 1);
 }
 
 // Socket-specific syscalls can safely provide fd evidence for custom BIOs.

@@ -280,33 +280,37 @@ func (s *SSLLoader) AttachOpenSSL(libsslPath string) error {
 	}
 	newLinks = append(newLinks, setWBIOEntry)
 
-	wEntry, err := ex.Uprobe("SSL_write", s.objs.UprobeSslWriteEntry, nil)
-	if err != nil {
-		rollback()
-		return fmt.Errorf("uprobe SSL_write: %w", err)
+	for _, pair := range []struct {
+		name       string
+		entry, ret *ciliumebpf.Program
+	}{
+		{"SSL_write", s.objs.UprobeSslWriteEntry, s.objs.UretprobeSslWrite},
+		{"SSL_read", s.objs.UprobeSslReadEntry, s.objs.UretprobeSslRead},
+	} {
+		for _, suffix := range []string{"", "_ex"} {
+			name := pair.name + suffix
+			// Install the return first so no in-flight entry can be stranded.
+			ret, err := ex.Uretprobe(name, pair.ret, nil)
+			if suffix != "" && errors.Is(err, link.ErrNoSymbol) {
+				continue // OpenSSL before 1.1.1
+			}
+			if err != nil {
+				rollback()
+				return fmt.Errorf("uretprobe %s: %w", name, err)
+			}
+			newLinks = append(newLinks, ret)
+			var opts link.UprobeOptions
+			if suffix != "" {
+				opts.Cookie = 1 // size_t *out in the fourth argument
+			}
+			entry, err := ex.Uprobe(name, pair.entry, &opts)
+			if err != nil {
+				rollback()
+				return fmt.Errorf("uprobe %s: %w", name, err)
+			}
+			newLinks = append(newLinks, entry)
+		}
 	}
-	newLinks = append(newLinks, wEntry)
-
-	wRet, err := ex.Uretprobe("SSL_write", s.objs.UretprobeSslWrite, nil)
-	if err != nil {
-		rollback()
-		return fmt.Errorf("uretprobe SSL_write: %w", err)
-	}
-	newLinks = append(newLinks, wRet)
-
-	rEntry, err := ex.Uprobe("SSL_read", s.objs.UprobeSslReadEntry, nil)
-	if err != nil {
-		rollback()
-		return fmt.Errorf("uprobe SSL_read: %w", err)
-	}
-	newLinks = append(newLinks, rEntry)
-
-	rRet, err := ex.Uretprobe("SSL_read", s.objs.UretprobeSslRead, nil)
-	if err != nil {
-		rollback()
-		return fmt.Errorf("uretprobe SSL_read: %w", err)
-	}
-	newLinks = append(newLinks, rRet)
 
 	attachedSyscallFDLinks := false
 	if !s.opensslSyscallFDLinks {

@@ -47,7 +47,13 @@ type sslTraceEventStatsT struct {
 }
 
 type sslTraceGoCall struct {
-	Args        sslTraceSslBufArgsT
+	Args struct {
+		Buf     uint64
+		Ssl     uint64
+		Binding uint64
+		Fd      uint32
+		Go      uint32
+	}
 	Size        uint64
 	StackOffset uint64
 }
@@ -58,19 +64,23 @@ type sslTraceGoCallKey struct {
 	Read uint32
 }
 
+type sslTraceOpensslCall struct {
+	Args struct {
+		Buf     uint64
+		Ssl     uint64
+		Binding uint64
+		Fd      uint32
+		Go      uint32
+	}
+	Capacity uint64
+	CountPtr uint64
+}
+
 type sslTraceSslBindingT struct {
 	Generation uint64
 	Ordinal    uint64
 	Fd         uint32
 	Pad        uint32
-}
-
-type sslTraceSslBufArgsT struct {
-	Buf     uint64
-	Ssl     uint64
-	Binding uint64
-	Fd      uint32
-	Go      uint32
 }
 
 type sslTraceSslConnKeyT struct {

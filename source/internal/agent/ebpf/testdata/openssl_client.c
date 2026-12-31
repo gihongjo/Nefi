@@ -25,9 +25,20 @@ int main(void) {
 		if (fd < 0 || connect(fd, (struct sockaddr *)&addr, sizeof(addr)) ||
 		    !ssl || SSL_set_fd(ssl, fd) != 1 || SSL_connect(ssl) != 1)
 			return 3;
-		if (SSL_write(ssl, req, sizeof(req)-1) != sizeof(req)-1 ||
-		    SSL_read(ssl, response, sizeof(response)) <= 0)
-			return 4;
+		if (i == 0) {
+			if (SSL_write(ssl, req, sizeof(req)-1) != sizeof(req)-1 ||
+			    SSL_read(ssl, response, sizeof(response)) <= 0)
+				return 4;
+		} else {
+			size_t n = 0;
+			if (SSL_write_ex(ssl, req, sizeof(req)-1, &n) != 1 || n != sizeof(req)-1 ||
+			    SSL_read_ex(ssl, response, sizeof(response), &n) != 1 || !n)
+				return 5;
+			// The server closes the connection. A failed read must not
+			// reuse the previous count or emit the previous response.
+			if (SSL_read_ex(ssl, response, sizeof(response), &n) != 0)
+				return 6;
+		}
 		SSL_free(ssl);
 		close(fd);
 	}

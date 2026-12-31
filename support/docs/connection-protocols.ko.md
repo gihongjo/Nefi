@@ -62,9 +62,15 @@ HEADERS와 CONTINUATION의 순서 및 스트림 ID를 검증한다. 일반 HTTP/
 원문 포인터와 바인딩은 서버에 보내지 않는다. 커널 TCP 순번과 다른 근거다.
 
 첫 평문에서 판별 가능한 HTTP/1, gRPC, RESP2, PostgreSQL, MySQL에 적용한다.
-소켓 연결이 불명확한 Go TLS, 직접 관측하지 못한 호출, 다른 API(`SSL_write_ex` 등),
+소켓 연결이 불명확한 Go TLS, 직접 관측하지 못한 호출, 다른 API(`SSL_sendfile` 등),
 라이브러리 내부의 버퍼링과 한 객체를 여러 스레드에서 동시에 쓰는 경우까지
 연속성을 보장하지 않는다. 종료·재바인딩 합성 검증은 C ABI 호출 검증이다.
+
+Step 18에서는 `SSL_write_ex`와 `SSL_read_ex` 심볼이 있을 때 함께 연결한다.
+일반 호출은 반환 바이트 수를 쓰고 `_ex`는 성공 시에만 네 번째 인자의
+`size_t` 결과를 읽는다. 0바이트와 실패는 거래 순번을 소비하지 않는다.
+반환 길이를 읽지 못하거나 전달한 버퍼보다 크면 바인딩을 무효화한다.
+실제 라이브러리 검증 조건은 [Step 18](connection-queues-db.ko.md)을 참조한다.
 
 ## Step 13 DNS/UDP
 
