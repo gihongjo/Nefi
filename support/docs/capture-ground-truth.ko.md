@@ -16,7 +16,7 @@ Kubernetes에서의 독립 소켓 I/O 정답 검증을 실행했다. 실제 eBPF
 
 ## 실행 가능한 최소 실험
 
-저장소 루트, Linux, Go 1.25. 첫 명령은 표준 라이브러리만 사용하며 Nefi 소스 없이도
+저장소 루트, Linux, Go 1.27.5. 첫 명령은 표준 라이브러리만 사용하며 Nefi 소스 없이도
 실행된다. 두 번째는 미해결 사례를 실패로 표시하는 선택 실행 검사다.
 
 ```bash
@@ -53,7 +53,7 @@ TCP가 `Write` 경계를 유지한다고 가정하지 않는다. 수신 바이�
 
 ## Phase 1 — Kubernetes에서 정답 검증 (2026-12-29)
 
-Linux amd64에서 Go 1.25, Python 3, `kubectl`, 동적 링크된 `strace` 6.8과 `ldd` 사용.
+Linux amd64에서 Go 1.27.5, Python 3, `kubectl`, 동적 링크된 `strace` 6.8과 `ldd` 사용.
 `nefi` 네임스페이스의 Agent 이미지에서 셸과 `tar`만 이용한다. 로컬의 테스트 실행 파일과
 추적기 및 해당 로더·라이브러리를 일회성 `emptyDir`로 전송한다.
 
