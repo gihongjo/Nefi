@@ -84,7 +84,6 @@ const (
 	defaultAllowedPIDRefreshInterval = 10 * time.Second
 	defaultGRPCUprobeScanInterval    = 5 * time.Second
 	defaultConnScanInterval          = 30 * time.Second
-	defaultSenderQueueSize           = 512
 	defaultGoMemoryLimitPercent      = 70
 	unsafeLogPayloadEnv              = "NEFI_UNSAFE_ALLOW_LOG_PAYLOAD"
 	containerMemoryLimitEnv          = "NEFI_CONTAINER_MEMORY_LIMIT_BYTES"
@@ -162,7 +161,7 @@ func parseConfig() agentConfig {
 	flag.DurationVar(&cfg.allowedPIDRefreshInterval, "allowed-pid-refresh-interval", defaultAllowedPIDRefreshInterval, "interval for reconciling the BPF allowed PID/cgroup allowlist")
 	flag.DurationVar(&cfg.grpcUprobeScanInterval, "grpc-uprobe-scan-interval", defaultGRPCUprobeScanInterval, "interval for scanning opt-in processes for Go gRPC uprobes")
 	flag.DurationVar(&cfg.connScanInterval, "conn-scan-interval", defaultConnScanInterval, "interval for scanning established TCP connections and sending topology hints")
-	flag.IntVar(&cfg.senderQueueSize, "sender-queue-size", defaultSenderQueueSize, "gRPC channel capacity; overflow holds up to 4 MiB of serialized metadata before dropping new messages")
+	flag.IntVar(&cfg.senderQueueSize, "sender-queue-size", agentgrpc.DefaultQueueSize, "gRPC channel capacity; overflow holds up to 4 MiB of serialized metadata before dropping new messages")
 	flag.IntVar(&cfg.goMemoryLimitPercent, "go-memory-limit-percent", defaultGoMemoryLimitPercent, "Go runtime soft memory limit as a percentage of NEFI_CONTAINER_MEMORY_LIMIT_BYTES; 0 disables")
 	flag.BoolVar(&cfg.allowUnresolvedProcesses, "allow-unresolved-processes", false, "allow tracing processes that cannot be resolved to a Kubernetes pod")
 	flag.Parse()

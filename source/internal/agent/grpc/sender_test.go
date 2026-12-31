@@ -51,11 +51,11 @@ func TestQueueSizeUsesConfiguredBound(t *testing.T) {
 	if got := queueSize(Options{QueueSize: 3}); got != 3 {
 		t.Fatalf("queueSize() = %d, want 3", got)
 	}
-	if got := queueSize(Options{}); got != sendChanSize {
-		t.Fatalf("queueSize() default = %d, want %d", got, sendChanSize)
+	if got := queueSize(Options{}); got != DefaultQueueSize {
+		t.Fatalf("queueSize() default = %d, want %d", got, DefaultQueueSize)
 	}
-	if got := queueSize(Options{QueueSize: -1}); got != sendChanSize {
-		t.Fatalf("queueSize() negative = %d, want %d", got, sendChanSize)
+	if got := queueSize(Options{QueueSize: -1}); got != DefaultQueueSize {
+		t.Fatalf("queueSize() negative = %d, want %d", got, DefaultQueueSize)
 	}
 }
 

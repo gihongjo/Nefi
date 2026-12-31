@@ -128,7 +128,7 @@ func (s *Sender) take() (*nefiv1.TraceEvent, []byte) {
 		}
 	}
 	q.mu.Unlock()
-	if drained >= sendChanSize {
+	if drained >= DefaultQueueSize {
 		log.Printf("[sender] overflow dequeued: messages=%d", drained)
 	}
 	return nil, data

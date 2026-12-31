@@ -26,7 +26,8 @@ import (
 const (
 	initialBackoff = 1 * time.Second
 	maxBackoff     = 30 * time.Second
-	sendChanSize   = 512
+	// DefaultQueueSize is shared by the agent CLI and isolated diagnostics.
+	DefaultQueueSize = 512
 )
 
 // Sender는 nefi-server로 이벤트를 스트리밍하는 gRPC 클라이언트다.
@@ -87,7 +88,7 @@ func New(serverAddr, nodeName string, opts Options) *Sender {
 
 func queueSize(opts Options) int {
 	if opts.QueueSize <= 0 {
-		return sendChanSize
+		return DefaultQueueSize
 	}
 	return opts.QueueSize
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	agentgrpc "github.com/gihongjo/nefi/internal/agent/grpc"
 )
 
 func parseConfigForTest(t *testing.T, args ...string) agentConfig {
@@ -136,7 +138,7 @@ func validAgentConfigForTest() agentConfig {
 		allowedPIDRefreshInterval: defaultAllowedPIDRefreshInterval,
 		grpcUprobeScanInterval:    defaultGRPCUprobeScanInterval,
 		connScanInterval:          defaultConnScanInterval,
-		senderQueueSize:           defaultSenderQueueSize,
+		senderQueueSize:           agentgrpc.DefaultQueueSize,
 		goMemoryLimitPercent:      defaultGoMemoryLimitPercent,
 	}
 }
